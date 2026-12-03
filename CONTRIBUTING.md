@@ -179,4 +179,4 @@ To add a new example workflow:
 - Join our Discord (link in README)
 - Email: maintainers@nexus-dsl.dev
 
-Thank you for contributing! 🎉
+Thank you for contributing!

@@ -375,8 +375,8 @@ pattern fan_out_fan_in { ... }
 ```bash
 $ nexus repl
 nexus> workflow "Test" { agent A { model: "gpt-4o" } pipeline { step A() } }
-✓ Workflow parsed
-✓ Verification passed (12ms)
+[OK] Workflow parsed
+[OK] Verification passed (12ms)
 nexus> :run Test input={"query": "hello"}
 [Classifier] ████████████ 45 tokens 1.2s
 Result: { category: "greeting", confidence: 0.98 }

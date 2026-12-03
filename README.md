@@ -8,7 +8,7 @@
 
 Nexus is a domain-specific language for defining, composing, and **formally verifying** AI agent workflows. It combines declarative syntax with built-in verification to make complex multi-agent systems reliable, auditable, and maintainable.
 
-## ✨ Key Features
+## Key Features
 
 | Feature | Description |
 |---------|-------------|
@@ -18,7 +18,7 @@ Nexus is a domain-specific language for defining, composing, and **formally veri
 | **Exceptional DX** | Rich error messages, LSP support, visual debugging, REPL |
 | **Production Ready** | Built for real AI systems with observability, retries, and contracts |
 
-## 🚀 Quick Start
+## Quick Start
 
 ```bash
 # Install
@@ -40,7 +40,7 @@ nexus compile workflows/main.nexus --target python -o dist/
 nexus run workflows/main.nexus --input '{"ticket_id": "TKT-123"}'
 ```
 
-## 📝 Example: Customer Support Triage
+## Example: Customer Support Triage
 
 ```nexus
 workflow "Customer Support Triage" version "1.0.0" {
@@ -99,7 +99,7 @@ workflow "Customer Support Triage" version "1.0.0" {
 }
 ```
 
-## 🔍 Formal Verification
+## Formal Verification
 
 Nexus verifies your workflows **at compile time**:
 
@@ -109,25 +109,25 @@ $ nexus verify workflow.nexus
 Verification Results for workflow.nexus
 ========================================
 
-✅ Control Flow Analysis
+[PASS] Control Flow Analysis
    - Termination: PASS (max 28s estimated)
    - Deadlock Freedom: PASS
    - Reachability: PASS (all 8 paths reach terminal)
 
-✅ Type Checking
+[PASS] Type Checking
    - All expressions type-safe
    - Contract compatibility: PASS
 
-✅ Resource Analysis
+[PASS] Resource Analysis
    - Cost: $0.34 (budget $0.50) - PASS
    - Latency: 22s (budget 30s) - PASS
 
-✅ Security Analysis
+[PASS] Security Analysis
    - PII Safe: PASS
    - Egress Control: PASS
    - Injection Safety: PASS
 
-✅ Custom Invariants
+[PASS] Custom Invariants
    - critical_gets_p1: PASS
 
 Summary: 0 ERRORS, 0 WARNINGS
@@ -144,7 +144,7 @@ Summary: 0 ERRORS, 0 WARNINGS
 | **Security** | PII detection, exfiltration prevention, injection safety |
 | **Custom** | User-defined invariants with temporal logic |
 
-## 🎯 Real-World Examples
+## Real-World Examples
 
 | Example | Domain | Highlights |
 |---------|--------|------------|
@@ -153,7 +153,7 @@ Summary: 0 ERRORS, 0 WARNINGS
 | [Financial Reports](examples/financial-report) | Finance/Compliance | SOX-compliant extraction, calculation, validation |
 | [Incident Response](examples/incident-response) | SRE/DevOps | Triage → Diagnosis → Remediation → Postmortem |
 
-## 🛠️ CLI Commands
+## CLI Commands
 
 ```bash
 nexus parse <file>          # Parse and validate
@@ -166,7 +166,7 @@ nexus init <name>           # Create new project
 nexus examples              # List examples
 ```
 
-## 🎨 Developer Experience
+## Developer Experience
 
 ### Language Server Protocol
 - Real-time diagnostics with suggestions
@@ -179,8 +179,8 @@ nexus examples              # List examples
 ```bash
 $ nexus repl
 nexus> workflow "Test" { agent A { model: "gpt-4o" } pipeline { step A() } }
-✓ Workflow parsed
-✓ Verification passed (12ms)
+[OK] Workflow parsed
+[OK] Verification passed (12ms)
 nexus> :run Test input={"query": "hello"}
 [Classifier] ████████████ 45 tokens 1.2s
 Result: { category: "greeting", confidence: 0.98 }
@@ -200,7 +200,7 @@ Error: Verification failed at workflow "Support" line 23
     = Suggested fix: change to 'confidence > 0.8' or add 'Validator' step
 ```
 
-## 🏗️ Architecture
+## Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -215,7 +215,7 @@ Error: Verification failed at workflow "Support" line 23
 └─────────────────────────────────────────────────────────────┘
 ```
 
-## 📦 Compilation Targets
+## Compilation Targets
 
 ### Python
 ```python
@@ -246,7 +246,7 @@ const result = await workflow.execute({ ticketId: "TKT-123" });
 # Runs in: Browser, Edge Workers, Sandboxed Environments
 ```
 
-## 📚 Documentation
+## Documentation
 
 - [Language Guide](docs/language-guide.md) - Complete syntax reference
 - [Verification Guide](docs/verification.md) - Verification deep dive
@@ -254,7 +254,7 @@ const result = await workflow.execute({ ticketId: "TKT-123" });
 - [LSP Guide](docs/lsp.md) - IDE integration
 - [Examples](examples/) - Real-world workflows
 
-## 🏆 Hackathon Submission
+## Hackathon Submission
 
 This project was built for the **Syntax Summit DSL Design Challenge**.
 
@@ -271,14 +271,14 @@ This project was built for the **Syntax Summit DSL Design Challenge**.
 
 ### Prize Categories Targeted
 
-- ✅ **Most Innovative DSL** — Formal verification built-in
-- ✅ **Best Compiler** — 3 targets with verification-preserving transforms
-- ✅ **Best Interpreter** — Async, mockable, with REPL
-- ✅ **Best Technical Implementation** — Clean architecture, comprehensive tests
-- ✅ **Future of Programming Award** — Verified AI workflows as a new paradigm
-- ✅ **Best User Experience** — Actionable errors, LSP, quick fixes
+- [PASS] **Most Innovative DSL** — Formal verification built-in
+- [PASS] **Best Compiler** — 3 targets with verification-preserving transforms
+- [PASS] **Best Interpreter** — Async, mockable, with REPL
+- [PASS] **Best Technical Implementation** — Clean architecture, comprehensive tests
+- [PASS] **Future of Programming Award** — Verified AI workflows as a new paradigm
+- [PASS] **Best User Experience** — Actionable errors, LSP, quick fixes
 
-## 🤝 Contributing
+## Contributing
 
 ```bash
 git clone https://github.com/your-org/nexus-dsl
@@ -290,13 +290,13 @@ npm test
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
-## 📄 License
+## License
 
 MIT License — see [LICENSE](LICENSE) for details.
 
 ---
 
 <div align="center">
-  <strong>Built with ❤️ for Syntax Summit 2024</strong><br>
+  <strong>Built for Syntax Summit 2024</strong><br>
   <em>Making AI workflows reliable, verifiable, and maintainable</em>
 </div>

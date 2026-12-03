@@ -37,19 +37,19 @@ function printBanner(): void {
 }
 
 function printError(message: string): void {
-    console.error(chalk.red("✗") + " " + message);
+    console.error(chalk.red("[ERROR]") + " " + message);
 }
 
 function printSuccess(message: string): void {
-    console.log(chalk.green("✓") + " " + message);
+    console.log(chalk.green("[OK]") + " " + message);
 }
 
 function printWarning(message: string): void {
-    console.log(chalk.yellow("⚠") + " " + message);
+    console.log(chalk.yellow("[WARN]") + " " + message);
 }
 
 function printInfo(message: string): void {
-    console.log(chalk.blue("ℹ") + " " + message);
+    console.log(chalk.blue("[INFO]") + " " + message);
 }
 
 // ============================================================================

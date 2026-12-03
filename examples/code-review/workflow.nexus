@@ -432,7 +432,7 @@ workflow "Code Review Assistant" version "2.0.0" {
             conclusion: synthesize.approved ? "success" : "failure",
             output: {
                 title: "Code Review Complete",
-                summary: synthesize.summary.overall_score >= 0.8 ? "✅ Approved" : "❌ Changes Requested",
+                summary: synthesize.summary.overall_score >= 0.8 ? "Approved" : "Changes Requested",
                 text: "Critical: {{synthesize.summary.critical_count}}, Warnings: {{synthesize.summary.warning_count}}"
             }
         )

@@ -166,27 +166,27 @@ verify {
 Verification Results for workflow.nexus
 ========================================
 
-✅ Control Flow Analysis
+[PASS] Control Flow Analysis
    - Termination: PASS (max 45s estimated)
    - Deadlock Freedom: PASS
    - Reachability: PASS (all 12 paths reach terminal)
 
-✅ Type Checking
+[PASS] Type Checking
    - All expressions type-safe
    - Contract compatibility: PASS
 
-⚠️  Resource Analysis
+[WARN] Resource Analysis
    - Cost: $0.87 (budget $1.00) - PASS
    - Latency: 28s (budget 30s) - PASS
    - Warning: Close to latency budget
 
-❌ Security Analysis
+[FAIL] Security Analysis
    - PII Safe: PASS
    - Egress Control: FAIL
      Tool "external_api" calls unverified endpoint "api.unknown.com"
      Suggestion: Add to sandbox_egress allowlist
 
-✅ Custom Invariants
+[PASS] Custom Invariants
    - high_urgency_escalates: PASS
    - enterprise_sla: PASS
 
@@ -198,13 +198,13 @@ Summary: 1 ERROR, 1 WARNING
 ### Deadlock in Parallel
 
 ```nexus
-// ❌ Bad: Potential deadlock
+// Bad: Potential deadlock
 parallel {
     step a = Agent1(input: shared_resource)
     step b = Agent2(input: shared_resource)
 }
 
-// ✅ Good: No shared mutable state
+// Good: No shared mutable state
 parallel {
     step a = Agent1(input: copy_resource_a)
     step b = Agent2(input: copy_resource_b)
@@ -214,26 +214,26 @@ parallel {
 ### Unbounded Loop
 
 ```nexus
-// ❌ Bad: Dynamic bound
+// Bad: Dynamic bound
 loop max items.length while condition { ... }
 
-// ✅ Good: Constant bound
+// Good: Constant bound
 loop max 100 while condition { ... }
 
-// ✅ Good: Bounded expression
+// Good: Bounded expression
 loop max min(items.length, 50) while condition { ... }
 ```
 
 ### Egress Violation
 
 ```nexus
-// ❌ Bad: Dynamic endpoint
+// Bad: Dynamic endpoint
 tool dynamic_api {
     type: "http"
     endpoint: input.user_provided_url  // Unverified!
 }
 
-// ✅ Good: Allowlisted endpoints
+// Good: Allowlisted endpoints
 verify {
     sandbox_egress: ["api.stripe.com", "api.github.com"]
 }
@@ -247,19 +247,19 @@ tool stripe_api {
 ### Confidence Threshold
 
 ```nexus
-// ❌ Bad: Weak model for critical task
+// Bad: Weak model for critical task
 agent CriticalDecision {
     model: "gpt-3.5-turbo"
     ensures: [confidence > 0.95]
 }
 
-// ✅ Good: Strong model or validation
+// Good: Strong model or validation
 agent CriticalDecision {
     model: "gpt-4o"
     ensures: [confidence > 0.95]
 }
 
-// ✅ Good: Add validation step
+// Good: Add validation step
 pipeline {
     step decide = CriticalDecision(...)
     step validate = Validator(input: decide, threshold: 0.95)
