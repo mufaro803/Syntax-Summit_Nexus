@@ -464,7 +464,7 @@ export class TypeScriptGenerator {
     this.emit(`class ${className} extends Agent {`);
     this.indent++;
     this.emit(`model = "${this.extractString(agent.config.model)}";`);
-    this.emit(`temperature = ${this.extractNumber(agent.config.temperature) || 0.7};`);
+    this.emit(`temperature: number = ${this.extractNumber(agent.config.temperature) || 0.7};`);
     this.emit(`systemPrompt = \`${this.extractString(agent.config.system)}\`;`);
     this.emit(`tools = [${agent.config.tools.map(t => `"${t}"`).join(', ')}];`);
     this.emit(`requires = [${agent.config.requires.map(r => `"${r}"`).join(', ')}];`);
@@ -474,7 +474,7 @@ export class TypeScriptGenerator {
       this.emit(`memoryConfig = ${JSON.stringify(agent.config.memory)};`);
     }
     if (agent.config.timeout) {
-      this.emit(`timeout = ${this.extractNumber(agent.config.timeout) || 30000};`);
+      this.emit(`timeout: number = ${this.extractNumber(agent.config.timeout) || 30000};`);
     }
 
     this.emit('');

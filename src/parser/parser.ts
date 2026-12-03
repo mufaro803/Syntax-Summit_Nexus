@@ -1,1046 +1,877 @@
 /**
- * Nexus DSL - Parser
- * Parses Nexus source code into AST using Chevrotain 11
+ * Nexus DSL parser
+ *
+ * The parser is a small recursive-descent parser over the Nexus lexer.  It
+ * deliberately produces the same AST as the public API while avoiding
+ * Chevrotain grammar lookahead state (which was left unregistered in the
+ * previous implementation).
  */
 
-import { EmbeddedActionsParser, TokenType } from "chevrotain";
-import {
-  allTokens,
-  tokens,
-  tokenize,
-} from "./lexer";
-import {
+import { tokenize, Token, tokenToLocation } from "./lexer";
+import type {
   Program,
   WorkflowDeclaration,
   AgentDeclaration,
   ToolDeclaration,
   TypeDeclaration,
   EnumDeclaration,
-  PatternDeclaration,
-  ImportDeclaration,
-  ExportDeclaration,
   PipelineBlock,
-  SequentialPipeline,
+  PipelineStep,
+  PipelineStepOrBlock,
   ParallelPipeline,
   BranchPipeline,
   LoopPipeline,
   HumanPipeline,
-  PipelineStep,
-  PipelineStepOrBlock,
   VerificationBlock,
   VerificationProperty,
   ObservationBlock,
   ObservationHook,
-  ObservationEvent,
   Expression,
   LiteralExpression,
   VariableExpression,
   BinaryExpression,
+  BinaryOperator,
   UnaryExpression,
   CallExpression,
   MemberExpression,
   IndexExpression,
-  LambdaExpression,
-  MatchExpression,
-  TernaryExpression,
-  Parameter,
-  MatchCase,
-  TypeReference,
   SourceLocation,
-  dummyLocation,
-  Identifier,
-  BinaryOperator,
+  ImportDeclaration,
+  ExportDeclaration,
+  Statement,
+  TypeReference,
+  Parameter,
 } from "../ast/types";
+import { dummyLocation } from "../ast/types";
 
-// ============================================================================
-// Parser Class
-// ============================================================================
+export type { Token, TokenType } from "./lexer";
 
-class NexusParser extends EmbeddedActionsParser {
-  constructor() {
-    super(allTokens, {
-      recoveryEnabled: true,
-      nodeLocationTracking: "full",
-    });
-    this.performSelfAnalysis();
-  }
+export const parser = {
+  parseProgram(code: string, file = "<input>") {
+    return parse(code, file);
+  },
+};
 
-  // Entry point
-  public parseProgram(): Program {
+interface ParseError {
+  message: string;
+  line: number;
+  column: number;
+  offset: number;
+  length: number;
+  file: string;
+}
+class Parser {
+  private index = 0;
+
+  constructor(
+    private readonly tokens: Token[],
+    private readonly file: string,
+  ) {}
+
+  parse(): Program {
     const imports: ImportDeclaration[] = [];
     const exports: ExportDeclaration[] = [];
-    const declarations: any[] = [];
+    const declarations: Statement[] = [];
 
-    this.MANY(() => {
-      return this.OR([
-        { ALT: () => { imports.push(this.parseImport()); return true; } },
-        { ALT: () => { exports.push(this.parseExport()); return true; } },
-        { ALT: () => { declarations.push(this.parseDeclaration()); return true; } },
-      ]);
-    });
+    while (!this.done()) {
+      this.separators();
+      if (this.done()) break;
+      if (this.is("Import")) imports.push(this.parseImport());
+      else if (this.is("Export")) exports.push(this.parseExport());
+      else if (this.is("Workflow")) declarations.push(this.parseWorkflow());
+      else if (this.is("Agent")) declarations.push(this.parseAgent());
+      else if (this.is("Tool")) declarations.push(this.parseTool());
+      else if (this.is("TypeKw")) declarations.push(this.parseType());
+      else if (this.is("Enum")) declarations.push(this.parseEnum());
+      else this.advance();
+    }
 
     return {
       kind: "program",
       imports,
       exports,
       declarations,
-      location: this.getLocation(),
+      location: dummyLocation(this.file),
     };
-  }
-
-  // Declarations
-  private parseDeclaration(): any {
-    return this.OR([
-      { ALT: () => this.parseWorkflow() },
-      { ALT: () => this.parseAgent() },
-      { ALT: () => this.parseTool() },
-      { ALT: () => this.parseType() },
-      { ALT: () => this.parseEnum() },
-      { ALT: () => this.parsePattern() },
-    ]);
   }
 
   private parseImport(): ImportDeclaration {
-    this.CONSUME(tokens.Import);
-    const path = this.parseStringLiteral();
-    const imports: any[] = [];
-
-    this.OPTION(() => {
-      this.CONSUME(tokens.From);
-      this.MANY_SEP({
-        SEP: tokens.Comma,
-        DEF: () => {
-          const name = this.parseIdentifier();
+    const start = this.current();
+    this.expect("Import");
+    const path = this.parseStringLiteral().value as string;
+    const imports: ImportDeclaration["imports"] = [];
+    if (this.is("From")) {
+      this.advance();
+      while (!this.done() && !this.is("Semicolon")) {
+        if (this.is("Comma")) { this.advance(); continue; }
+        if (this.is("Identifier")) {
+          const name = this.advance().image;
           let alias: string | undefined;
-          this.OPTION(() => {
-            this.CONSUME(tokens.As);
-            alias = this.parseIdentifier().name;
-          });
-          imports.push({ name, alias, location: this.getLocation() });
-        },
-      });
-    });
-
-    return {
-      kind: "import",
-      path: path.value as string,
-      imports,
-      location: this.getLocation(),
-    };
+          if (this.is("As")) {
+            this.advance();
+            alias = this.advance().image;
+          }
+          imports.push({ name, alias, location: this.location(start) });
+        } else break;
+      }
+    }
+    this.optional("Semicolon");
+    return { kind: "import", path, imports, location: this.location(start) };
   }
 
   private parseExport(): ExportDeclaration {
-    this.CONSUME(tokens.Export);
+    const start = this.current();
+    this.expect("Export");
     const names: string[] = [];
-    this.MANY_SEP({
-      SEP: tokens.Comma,
-      DEF: () => {
-        names.push(this.parseIdentifier().name);
-      },
-    });
-    return {
-      kind: "export",
-      names,
-      location: this.getLocation(),
-    };
+    while (this.is("Identifier")) {
+      names.push(this.advance().image);
+      if (this.is("Comma")) this.advance();
+      else break;
+    }
+    this.optional("Semicolon");
+    return { kind: "export", names, location: this.location(start) };
   }
 
-  // Workflow
   private parseWorkflow(): WorkflowDeclaration {
-    this.CONSUME(tokens.Workflow);
+    const start = this.current();
+    this.expect("Workflow");
     const name = this.parseStringLiteral().value as string;
-    this.CONSUME(tokens.Version);
+    this.expect("Version");
     const version = this.parseStringLiteral().value as string;
-
-    const metadata = this.parseWorkflowMetadata();
-    this.CONSUME(tokens.LBrace);
 
     const agents: AgentDeclaration[] = [];
     const tools: ToolDeclaration[] = [];
     const types: TypeDeclaration[] = [];
     const enums: EnumDeclaration[] = [];
+    let description: string | undefined;
+    let author: string | undefined;
+    let tags: string[] = [];
 
-    this.MANY(() => {
-      return this.OR([
-        { ALT: () => { agents.push(this.parseAgent()); return true; } },
-        { ALT: () => { tools.push(this.parseTool()); return true; } },
-        { ALT: () => { types.push(this.parseType()); return true; } },
-        { ALT: () => { enums.push(this.parseEnum()); return true; } },
-      ]);
-    });
+    this.expect("LBrace");
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      if (this.is("Agent")) agents.push(this.parseAgent());
+      else if (this.is("Tool")) tools.push(this.parseTool());
+      else if (this.is("TypeKw")) types.push(this.parseType());
+      else if (this.is("Enum")) enums.push(this.parseEnum());
+      else if (this.is("Description")) {
+        this.advance(); this.optional("Colon"); description = this.parseStringLiteral().value as string;
+      } else if (this.is("Identifier") && this.current().image === "author") {
+        this.advance(); this.optional("Colon"); author = this.parseStringLiteral().value as string;
+      } else if (this.is("Identifier") && this.current().image === "tags") {
+        this.advance(); this.optional("Colon");
+        const expression = this.parseArray();
+        tags = (expression as any).value ?? [];
+      } else if (this.is("Pipeline")) break;
+      else if (this.is("Verify")) break;
+      else if (this.is("Observe")) break;
+      else this.advance();
+    }
 
-    const pipeline = this.parsePipelineBlock();
-    const verification = this.parseVerificationBlock();
-    const observation = this.parseObservationBlock();
-
-    this.CONSUME(tokens.RBrace);
+    const pipeline = this.is("Pipeline") ? this.parsePipelineBlock() : this.emptySequential(start);
+    this.separators();
+    const verification = this.is("Verify") ? this.parseVerificationBlock() : { properties: [], location: this.location(start) };
+    this.separators();
+    const observation = this.is("Observe") ? this.parseObservationBlock() : { hooks: [], location: this.location(start) };
+    this.optional("RBrace");
 
     return {
       kind: "workflow",
       name,
       version,
-      metadata,
-      agents,
-      tools,
-      types,
-      enums,
+      metadata: { description, author, tags, location: this.location(start) },
+      agents, tools, types, enums,
       pipeline,
       verification,
       observation,
-      location: this.getLocation(),
+      location: this.location(start),
     };
   }
 
-  private parseWorkflowMetadata() {
-    const description = this.parseOptionalString();
-    const author = this.parseOptionalString();
-    const tags: string[] = [];
-    return { description, author, tags, location: this.getLocation() };
-  }
-
-  // Agent
   private parseAgent(): AgentDeclaration {
-    this.CONSUME(tokens.Agent);
-    const name = this.parseIdentifier().name;
-    this.CONSUME(tokens.LBrace);
-
-    const config: any = {};
-
-    this.MANY(() => {
-      return this.OR([
-        { ALT: () => { config.model = this.parseKeyValue(tokens.Model); return true; } },
-        { ALT: () => { config.temperature = this.parseOptionalKeyValue(tokens.Temperature); return true; } },
-        { ALT: () => { config.system = this.parseKeyValue(tokens.System); return true; } },
-        { ALT: () => { config.tools = this.parseKeyValueArray(tokens.Tools); return true; } },
-        { ALT: () => { config.requires = this.parseKeyValueArray(tokens.Requires); return true; } },
-        { ALT: () => { config.ensures = this.parseKeyValueArray(tokens.Ensures); return true; } },
-        { ALT: () => { config.memory = this.parseMemoryConfig(); return true; } },
-        { ALT: () => { config.timeout = this.parseOptionalKeyValue(tokens.Timeout); return true; } },
-        { ALT: () => { config.retries = this.parseRetryPolicy(); return true; } },
-      ]);
-    });
-
-    this.CONSUME(tokens.RBrace);
-
-    return {
-      kind: "agent",
-      name,
-      config,
-      location: this.getLocation(),
-    };
+    const start = this.current();
+    this.expect("Agent");
+    const name = this.parseIdentifierName();
+    const config: any = { tools: [], requires: [], ensures: [] };
+    this.expect("LBrace");
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      const key = this.current().image;
+      this.advance();
+      this.optional("Colon");
+      if (key === "model") config.model = this.parseExpression();
+      else if (key === "temperature") config.temperature = this.parseExpression();
+      else if (key === "system") config.system = this.parseExpression();
+      else if (key === "tools") config.tools = this.parseArrayElements();
+      else if (key === "requires") config.requires = this.parseArrayElements();
+      else if (key === "ensures") config.ensures = this.parseArrayElements();
+      else if (key === "timeout") config.timeout = this.parseExpression();
+      else if (key === "memory") config.memory = this.parseMemoryConfig();
+      else if (key === "retries") config.retries = this.parseRetryPolicy();
+      else this.parseExpression();
+      this.separators();
+    }
+    this.optional("RBrace");
+    return { kind: "agent", name, config, location: this.location(start) };
   }
 
-  private parseMemoryConfig() {
-    this.CONSUME(tokens.Memory);
-    this.CONSUME(tokens.Colon);
-    this.CONSUME(tokens.LBrace);
-    const config: any = {};
-    this.MANY(() => {
-      this.OR([
-        { ALT: () => { config.type = this.parseKeyValue(tokens.TypeKw); } },
-        { ALT: () => { config.maxTokens = this.parseOptionalKeyValue(tokens.Identifier); } },
-        { ALT: () => { config.ttl = this.parseOptionalKeyValue(tokens.Identifier); } },
-      ]);
-    });
-    this.CONSUME(tokens.RBrace);
-    return config;
+  private parseMemoryConfig(): any {
+    let type: "conversation" | "summary" | "vector" | "hybrid" = "conversation";
+    let maxTokens: Expression | undefined;
+    let ttl: Expression | undefined;
+    const start = this.current();
+    if (this.is("LBrace")) {
+      this.advance();
+      while (!this.done() && !this.is("RBrace")) {
+        this.separators();
+        if (this.is("RBrace")) break;
+        const key = this.advance().image;
+        this.optional("Colon");
+        if (key === "type") type = this.parseStringLiteral().value as any;
+        else if (key === "max_tokens") maxTokens = this.parseExpression();
+        else if (key === "ttl") ttl = this.parseExpression();
+        else this.parseExpression();
+        this.separators();
+      }
+      this.optional("RBrace");
+    }
+    return { type, maxTokens, ttl, location: this.location(start) };
   }
 
-  private parseRetryPolicy() {
-    this.CONSUME(tokens.Retries);
-    this.CONSUME(tokens.Colon);
-    this.CONSUME(tokens.LBrace);
-    const config: any = {};
-    this.MANY(() => {
-      this.OR([
-        { ALT: () => { config.maxAttempts = this.parseKeyValue(tokens.MaxAttempts); } },
-        { ALT: () => { config.backoff = this.parseKeyValue(tokens.Backoff); } },
-        { ALT: () => { config.onErrors = this.parseOptionalKeyValueArray(tokens.OnErrors); } },
-      ]);
-    });
-    this.CONSUME(tokens.RBrace);
-    return config;
+  private parseRetryPolicy(): any {
+    let maxAttempts: Expression = this.literalNumber(0);
+    let backoff: Expression = this.literalDuration("1s");
+    const onErrors: Expression[] = [];
+    const start = this.current();
+    if (this.is("LBrace")) {
+      this.advance();
+      while (!this.done() && !this.is("RBrace")) {
+        this.separators();
+        if (this.is("RBrace")) break;
+        const key = this.advance().image;
+        this.optional("Colon");
+        if (key === "max_attempts") maxAttempts = this.parseExpression();
+        else if (key === "backoff") backoff = this.parseExpression();
+        else if (key === "on_errors") onErrors.push(...this.parseArrayElements());
+        else this.parseExpression();
+        this.separators();
+      }
+      this.optional("RBrace");
+    }
+    return { maxAttempts, backoff, onErrors, location: this.location(start) };
   }
 
-  // Tool
   private parseTool(): ToolDeclaration {
-    this.CONSUME(tokens.Tool);
-    const name = this.parseIdentifier().name;
-    this.CONSUME(tokens.LBrace);
-
-    const config: any = {};
-
-    this.MANY(() => {
-      this.OR([
-        { ALT: () => { config.type = this.parseKeyValue(tokens.TypeKw); } },
-        { ALT: () => { config.schema = this.parseKeyValue(tokens.Schema); } },
-        { ALT: () => { config.description = this.parseKeyValue(tokens.Description); } },
-        { ALT: () => { config.endpoint = this.parseOptionalKeyValue(tokens.Endpoint); } },
-        { ALT: () => { config.method = this.parseOptionalKeyValue(tokens.Method); } },
-        { ALT: () => { config.auth = this.parseAuthConfig(); } },
-        { ALT: () => { config.implementation = this.parseOptionalKeyValue(tokens.Implementation); } },
-      ]);
-    });
-
-    this.CONSUME(tokens.RBrace);
-
-    return {
-      kind: "tool",
-      name,
-      config,
-      location: this.getLocation(),
-    };
+    const start = this.current();
+    this.expect("Tool");
+    const name = this.parseIdentifierName();
+    const config: any = { type: "builtin", schema: this.literalJson({}), description: this.literalString("") };
+    this.expect("LBrace");
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      const key = this.current().image;
+      this.advance(); this.optional("Colon");
+      if (key === "type") config.type = this.parseStringLiteral().value;
+      else if (key === "schema") config.schema = this.parseObjectOrExpression();
+      else if (key === "description") config.description = this.parseExpression();
+      else if (key === "endpoint") config.endpoint = this.parseExpression();
+      else if (key === "method") config.method = this.parseExpression();
+      else if (key === "implementation") config.implementation = this.parseExpression();
+      else if (key === "auth") config.auth = this.parseAuthConfig();
+      else this.parseExpression();
+      this.separators();
+    }
+    this.optional("RBrace");
+    return { kind: "tool", name, config, location: this.location(start) };
   }
 
-  private parseAuthConfig() {
-    this.CONSUME(tokens.Auth);
-    this.CONSUME(tokens.Colon);
-    this.CONSUME(tokens.LBrace);
-    const config: any = {};
-    this.MANY(() => {
-      this.OR([
-        { ALT: () => { config.type = this.parseKeyValue(tokens.TypeKw); } },
-        { ALT: () => { config.token = this.parseOptionalKeyValue(tokens.Identifier); } },
-        { ALT: () => { config.header = this.parseOptionalKeyValue(tokens.Identifier); } },
-      ]);
-    });
-    this.CONSUME(tokens.RBrace);
-    return config;
+  private parseAuthConfig(): any {
+    const start = this.current();
+    let type: "bearer" | "apiKey" | "basic" | "oauth" = "bearer";
+    let token: Expression | undefined;
+    let header: Expression | undefined;
+    if (this.is("LBrace")) {
+      this.advance();
+      while (!this.done() && !this.is("RBrace")) {
+        this.separators();
+        if (this.is("RBrace")) break;
+        const key = this.advance().image;
+        this.optional("Colon");
+        if (key === "type") type = this.parseStringLiteral().value as any;
+        else if (key === "token") token = this.parseExpression();
+        else if (key === "header") header = this.parseExpression();
+        else this.parseExpression();
+        this.separators();
+      }
+      this.optional("RBrace");
+    }
+    return { type, token, header, location: this.location(start) };
   }
 
-  // Type
+  private parseObjectOrExpression(): Expression {
+    if (this.is("LBrace")) return this.parseObject();
+    return this.parseExpression();
+  }
+
+  private parseObject(): LiteralExpression {
+    const start = this.current();
+    const value: Record<string, any> = {};
+    this.advance();
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      const key = this.advance().image;
+      this.optional("Colon");
+      if (this.is("LBrace")) value[key] = (this.parseObject() as any).value;
+      else if (this.is("LBracket")) value[key] = (this.parseArray() as any).value;
+      else if (this.is("StringLiteral")) value[key] = this.parseStringLiteral().value;
+      else if (this.is("NumberLiteral")) value[key] = this.parseNumberLiteral().value;
+      else if (this.is("BooleanLiteral")) value[key] = (this.parseExpression() as any).value;
+      else value[key] = this.parseExpression();
+      this.optional("Comma");
+      this.optional("Semicolon");
+    }
+    this.optional("RBrace");
+    return this.literalJson(value, this.location(start));
+  }
+
   private parseType(): TypeDeclaration {
-    this.CONSUME(tokens.TypeKw);
-    const name = this.parseIdentifier().name;
-    this.CONSUME(tokens.LBrace);
-
-    const fields: any[] = [];
-    this.MANY(() => {
-      const fieldName = this.parseIdentifier().name;
-      let optional = false;
-      this.OPTION(() => this.CONSUME(tokens.Optional));
-      this.CONSUME(tokens.Colon);
-      const type = this.parseTypeReference();
-      let description: Expression | undefined;
-      this.OPTION(() => {
-        this.CONSUME(tokens.Description);
-        this.CONSUME(tokens.Colon);
-        description = this.parseExpression();
-      });
-      this.OPTION(() => this.CONSUME(tokens.Comma));
-      fields.push({ name: fieldName, type, optional, description, location: this.getLocation() });
-    });
-
-    this.CONSUME(tokens.RBrace);
-
-    return {
-      kind: "type",
-      name,
-      fields,
-      location: this.getLocation(),
-    };
+    const start = this.current();
+    this.expect("TypeKw");
+    const name = this.parseIdentifierName();
+    const fields: TypeDeclaration["fields"] = [];
+    this.expect("LBrace");
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      const fieldStart = this.current();
+      const fieldName = this.advance().image;
+      this.optional("Colon");
+      let optional = this.is("Optional");
+      let type = this.parseTypeReference();
+      if (this.is("Optional")) { optional = true; this.advance(); }
+      fields.push({ name: fieldName, type, optional, location: this.location(fieldStart) });
+      this.optional("Comma"); this.optional("Semicolon");
+    }
+    this.optional("RBrace");
+    return { kind: "type", name, fields, location: this.location(start) };
   }
 
-  // Enum
+  private parseTypeReference(): TypeReference {
+    const start = this.current();
+    const name = this.advance().image;
+    let optional = false;
+    if (this.is("Optional")) { optional = true; this.advance(); }
+    const location = this.location(start);
+    const primitive = ["string", "int", "float", "bool", "duration", "currency", "json"].includes(name);
+    if (optional) return { kind: "optional", elementType: primitive ? { kind: "primitive", name: name as any, location } : { kind: "custom", name, location }, location };
+    return primitive ? { kind: "primitive", name: name as any, location } : { kind: "custom", name, location };
+  }
+
   private parseEnum(): EnumDeclaration {
-    this.CONSUME(tokens.Enum);
-    const name = this.parseIdentifier().name;
-    this.CONSUME(tokens.LBrace);
-
-    const variants: any[] = [];
-    this.MANY_SEP({
-      SEP: tokens.Comma,
-      DEF: () => {
-        const variantName = this.parseIdentifier().name;
-        let value: Expression | undefined;
-        this.OPTION(() => {
-          this.CONSUME(tokens.Assign);
-          value = this.parseExpression();
-        });
-        variants.push({ name: variantName, value, location: this.getLocation() });
-      },
-    });
-
-    this.OPTION(() => this.CONSUME(tokens.Comma));
-    this.CONSUME(tokens.RBrace);
-
-    return {
-      kind: "enum",
-      name,
-      variants,
-      location: this.getLocation(),
-    };
+    const start = this.current();
+    this.expect("Enum");
+    const name = this.parseIdentifierName();
+    const variants: EnumDeclaration["variants"] = [];
+    this.expect("LBrace");
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      const variantStart = this.current();
+      const variantName = this.advance().image;
+      let value: Expression | undefined;
+      if (this.is("Assign")) { this.advance(); value = this.parseExpression(); }
+      variants.push({ name: variantName, value, location: this.location(variantStart) });
+      this.optional("Comma"); this.optional("Semicolon");
+    }
+    this.optional("RBrace");
+    return { kind: "enum", name, variants, location: this.location(start) };
   }
 
-  // Pattern
-  private parsePattern(): PatternDeclaration {
-    this.CONSUME(tokens.Pattern);
-    const name = this.parseIdentifier().name;
-    const params = this.parseParameterList();
-    this.CONSUME(tokens.Colon);
-    const body = this.parsePipelineBlock();
-
-    return {
-      kind: "pattern",
-      name,
-      parameters: params,
-      body,
-      location: this.getLocation(),
-    };
-  }
-
-  // Pipeline Blocks
-  private parsePipelineBlock(): SequentialPipeline {
-    this.CONSUME(tokens.Pipeline);
-    this.CONSUME(tokens.LBrace);
-
+  private parsePipelineBlock(): PipelineBlock {
+    const start = this.current();
+    this.expect("Pipeline");
+    this.expect("LBrace");
     const steps: PipelineStepOrBlock[] = [];
-
-    this.MANY(() => {
-      this.OR([
-        { ALT: () => steps.push(this.parseStep()) },
-        { ALT: () => steps.push(this.parseParallelStep()) },
-        { ALT: () => steps.push(this.parseBranchStep()) },
-        { ALT: () => steps.push(this.parseLoopStep()) },
-        { ALT: () => steps.push(this.parseHumanStep()) },
-      ]);
-    });
-
-    this.CONSUME(tokens.RBrace);
-
-    return {
-      kind: "sequential",
-      steps,
-      location: this.getLocation(),
-    };
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      if (this.is("Step")) steps.push(this.parseStep());
+      else if (this.is("Parallel")) steps.push(this.parseParallel());
+      else if (this.is("Branch")) steps.push(this.parseBranch());
+      else if (this.is("Loop")) steps.push(this.parseLoop());
+      else if (this.is("Human")) steps.push(this.parseHuman());
+      else this.advance();
+      this.separators();
+    }
+    this.optional("RBrace");
+    return { kind: "sequential", steps, location: this.location(start) };
   }
 
   private parseStep(): PipelineStep {
-    this.CONSUME(tokens.Step);
-    const name = this.parseIdentifier().name;
-    this.CONSUME(tokens.Assign);
-    const agent = this.parseIdentifier().name;
-    this.CONSUME(tokens.LParen);
-
+    const start = this.current();
+    this.expect("Step");
+    const name = this.parseIdentifierName();
+    this.optional("Assign");
+    const agent = this.parseIdentifierName();
     const args: Record<string, Expression> = {};
-    this.MANY_SEP({
-      SEP: tokens.Comma,
-      DEF: () => {
-        const key = this.parseIdentifier().name;
-        this.CONSUME(tokens.Colon);
-        const value = this.parseExpression();
-        args[key] = value;
-      },
-    });
-
-    this.CONSUME(tokens.RParen);
-    this.OPTION(() => this.CONSUME(tokens.Comma));
-
-    return {
-      kind: "step" as const,
-      name,
-      agent,
-      arguments: args,
-      dependsOn: [],
-      location: this.getLocation(),
-    };
+    if (this.is("LParen")) {
+      this.advance();
+      while (!this.done() && !this.is("RParen")) {
+        this.separators();
+        if (this.is("RParen")) break;
+        if (this.is("Identifier") || this.current().tokenType.name !== "Identifier") {
+          const key = this.advance().image;
+          this.optional("Colon");
+          args[key] = this.parseExpression();
+        } else break;
+        this.optional("Comma");
+      }
+      this.optional("RParen");
+    }
+    this.optional("Semicolon");
+    return { kind: "step", name, agent, arguments: args, location: this.location(start) };
   }
 
-  private parseParallelStep(): ParallelPipeline {
-    this.CONSUME(tokens.Parallel);
-    this.CONSUME(tokens.LBrace);
-    const steps: PipelineStep[] = [];
-    this.MANY(() => {
-      steps.push(this.parseStep());
-    });
-    this.CONSUME(tokens.RBrace);
-    this.OPTION(() => this.CONSUME(tokens.Comma));
-
-    return {
-      kind: "parallel",
-      steps,
-      location: this.getLocation(),
-    };
+  private parseParallel(): ParallelPipeline {
+    const start = this.current();
+    this.expect("Parallel"); this.expect("LBrace");
+    const steps: PipelineStepOrBlock[] = [];
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      if (this.is("Step")) steps.push(this.parseStep());
+      else if (this.is("Parallel")) steps.push(this.parseParallel());
+      else if (this.is("Branch")) steps.push(this.parseBranch());
+      else if (this.is("Loop")) steps.push(this.parseLoop());
+      else if (this.is("Human")) steps.push(this.parseHuman());
+      else this.advance();
+    }
+    this.optional("RBrace");
+    return { kind: "parallel", steps, location: this.location(start) };
   }
 
-  private parseBranchStep(): BranchPipeline {
-    this.CONSUME(tokens.Branch);
-    this.CONSUME(tokens.On);
+  private parseBranch(): BranchPipeline {
+    const start = this.current();
+    this.expect("Branch"); this.expect("On");
     const condition = this.parseExpression();
-    this.CONSUME(tokens.LBrace);
-
-    const branches: any[] = [];
-    this.MANY(() => {
-      this.CONSUME(tokens.When);
-      const cond = this.parseExpression();
-      this.CONSUME(tokens.Arrow);
-      const pipeline = this.parsePipelineBlock();
-      branches.push({ condition: cond, pipeline, location: this.getLocation() });
-    });
-
-    this.OPTION(() => {
-      this.CONSUME(tokens.Else);
-      this.CONSUME(tokens.Arrow);
-      const pipeline = this.parsePipelineBlock();
-      branches.push({ condition: null, pipeline, location: this.getLocation() });
-    });
-
-    this.CONSUME(tokens.RBrace);
-    this.OPTION(() => this.CONSUME(tokens.Comma));
-
-    return {
-      kind: "branch",
-      condition,
-      branches,
-      location: this.getLocation(),
-    };
+    this.expect("LBrace");
+    const branches: BranchPipeline["branches"] = [];
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      const branchStart = this.current();
+      if (this.is("When")) {
+        this.advance();
+        const test = this.parseExpression();
+        this.expect("Arrow");
+        const pipeline = this.parseInlinePipeline();
+        branches.push({ condition: test, pipeline, location: this.location(branchStart) });
+      } else if (this.is("Else")) {
+        this.advance();
+        this.expect("Arrow");
+        const pipeline = this.parseInlinePipeline();
+        branches.push({ condition: this.literalBoolean(false, this.location(branchStart)), pipeline, location: this.location(branchStart) });
+      } else this.advance();
+      this.optional("Semicolon");
+    }
+    this.optional("RBrace");
+    return { kind: "branch", condition, branches, location: this.location(start) };
   }
 
-  private parseLoopStep(): LoopPipeline {
-    this.CONSUME(tokens.Loop);
-    this.CONSUME(tokens.Max);
+  private parseInlinePipeline(): PipelineBlock {
+    const start = this.current();
+    if (this.is("Step")) return { kind: "sequential", steps: [this.parseStep()], location: this.location(start) };
+    const agent = this.parseIdentifierName();
+    const args: Record<string, Expression> = {};
+    if (this.is("LParen")) {
+      this.advance();
+      while (!this.done() && !this.is("RParen")) {
+        if (this.is("Identifier")) {
+          const key = this.advance().image; this.optional("Colon"); args[key] = this.parseExpression();
+          this.optional("Comma");
+        } else break;
+      }
+      this.optional("RParen");
+    }
+    return { kind: "sequential", steps: [{ kind: "step", name: agent, agent, arguments: args, location: this.location(start) }], location: this.location(start) };
+  }
+
+  private parseLoop(): LoopPipeline {
+    const start = this.current();
+    this.expect("Loop"); this.expect("Max");
     const maxIterations = this.parseExpression();
-    this.CONSUME(tokens.While);
+    this.expect("While");
     const condition = this.parseExpression();
-    this.CONSUME(tokens.Colon);
-    const body = this.parsePipelineBlock();
-    this.OPTION(() => this.CONSUME(tokens.Comma));
-
-    return {
-      kind: "loop",
-      maxIterations,
-      condition,
-      body,
-      location: this.getLocation(),
-    };
+    this.expect("LBrace");
+    const steps: PipelineStepOrBlock[] = [];
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      if (this.is("Step")) steps.push(this.parseStep());
+      else this.advance();
+    }
+    this.optional("RBrace");
+    return { kind: "loop", maxIterations, condition, body: { kind: "sequential", steps, location: this.location(start) }, location: this.location(start) };
   }
 
-  private parseHumanStep(): HumanPipeline {
-    this.CONSUME(tokens.Human);
-    const name = this.parseIdentifier().name;
-    this.CONSUME(tokens.LBrace);
-
-    const config: any = {};
-    this.MANY(() => {
-      this.OR([
-        { ALT: () => { config.prompt = this.parseKeyValue(tokens.Identifier); } },
-        { ALT: () => { config.options = this.parseKeyValueArray(tokens.Identifier); } },
-        { ALT: () => { config.timeout = this.parseKeyValue(tokens.Timeout); } },
-        { ALT: () => { config.fallback = this.parseKeyValue(tokens.Identifier); } },
-      ]);
-    });
-
-    this.CONSUME(tokens.RBrace);
-    this.OPTION(() => this.CONSUME(tokens.Comma));
-
-    return {
-      kind: "human",
-      name,
-      ...config,
-      location: this.getLocation(),
-    };
+  private parseHuman(): HumanPipeline {
+    const start = this.current();
+    this.expect("Human");
+    const name = this.parseIdentifierName();
+    let prompt: Expression = this.literalString("");
+    let options: Expression[] = [];
+    let timeout: Expression = this.literalDuration("30s");
+    let fallback: PipelineBlock | undefined;
+    this.expect("LBrace");
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      const key = this.advance().image;
+      this.optional("Colon");
+      if (key === "prompt") prompt = this.parseExpression();
+      else if (key === "options") options = this.parseArrayElements();
+      else if (key === "timeout") timeout = this.parseExpression();
+      else if (key === "fallback") fallback = this.parseInlinePipeline();
+      else this.parseExpression();
+      this.separators();
+    }
+    this.optional("RBrace");
+    return { kind: "human", name, prompt, options, timeout, fallback, location: this.location(start) };
   }
 
-  // Verification
   private parseVerificationBlock(): VerificationBlock {
-    this.CONSUME(tokens.Verify);
-    this.CONSUME(tokens.LBrace);
-
+    const start = this.current();
+    this.expect("Verify"); this.expect("LBrace");
     const properties: VerificationProperty[] = [];
-    this.MANY(() => {
-      const name = this.parseIdentifier().name;
-      this.CONSUME(tokens.Colon);
-      const value = this.parseExpression();
-      this.OPTION(() => this.CONSUME(tokens.Comma));
-      properties.push({ name, value, location: this.getLocation() });
-    });
-
-    this.CONSUME(tokens.RBrace);
-
-    return {
-      properties,
-      location: this.getLocation(),
-    };
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      const propStart = this.current();
+      if (this.is("Invariant")) {
+        this.advance();
+        const label = this.parseStringLiteral().value as string;
+        this.optional("Colon");
+        properties.push({ name: "invariant", value: this.parseExpression(), location: this.location(propStart) });
+      } else {
+        const name = this.advance().image;
+        this.optional("Colon");
+        properties.push({ name, value: this.parseExpression(), location: this.location(propStart) });
+      }
+      this.optional("Semicolon");
+    }
+    this.optional("RBrace");
+    return { properties, location: this.location(start) };
   }
 
-  // Observation
   private parseObservationBlock(): ObservationBlock {
-    this.CONSUME(tokens.Observe);
-    this.CONSUME(tokens.LBrace);
-
+    const start = this.current();
+    this.expect("Observe"); this.expect("LBrace");
     const hooks: ObservationHook[] = [];
-    this.MANY(() => {
-      const event = this.parseIdentifier().name as ObservationEvent;
-      this.CONSUME(tokens.Colon);
-      const action = this.parseExpression();
-      this.OPTION(() => this.CONSUME(tokens.Comma));
-      hooks.push({ event, action, location: this.getLocation() });
-    });
-
-    this.CONSUME(tokens.RBrace);
-
-    return {
-      hooks,
-      location: this.getLocation(),
-    };
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      const hookStart = this.current();
+      const event = this.advance().image as ObservationHook["event"];
+      this.optional("Colon");
+      hooks.push({ event, action: this.parseExpression(), location: this.location(hookStart) });
+      this.optional("Semicolon");
+    }
+    this.optional("RBrace");
+    return { hooks, location: this.location(start) };
   }
 
-  // Expressions (Precedence climbing)
+  private parseArrayElements(): Expression[] {
+    if (!this.is("LBracket")) return [];
+    const array = this.parseArray();
+    return ((array as any).value ?? []) as Expression[];
+  }
+
+  private parseArray(): LiteralExpression {
+    const start = this.current();
+    const values: Expression[] = [];
+    this.expect("LBracket");
+    while (!this.done() && !this.is("RBracket")) {
+      this.separators();
+      if (this.is("RBracket")) break;
+      values.push(this.parseExpression());
+      this.optional("Comma"); this.optional("Semicolon");
+    }
+    this.optional("RBracket");
+    return this.literalJson(values, this.location(start));
+  }
+
   private parseExpression(): Expression {
-    return this.parseTernary();
+    return this.parseNullish();
   }
 
-  private parseTernary(): Expression {
-    const condition = this.parseNullishCoalesce();
-    this.OPTION(() => {
-      this.CONSUME(tokens.QuestionDot);
-    });
-    return condition;
-  }
-
-  private parseNullishCoalesce(): Expression {
-    let left = this.parseLogicalOr();
-    this.MANY(() => {
-      this.CONSUME(tokens.NullishCoalesce);
-      const right = this.parseLogicalOr();
-      left = {
-        kind: "binary",
-        operator: "??",
-        left,
-        right,
-        location: this.getLocation(),
-      };
-    });
+  private parseNullish(): Expression {
+    let left = this.parseOr();
+    while (this.is("NullishCoalesce")) {
+      const start = this.current();
+      this.advance();
+      left = { kind: "binary", operator: "??", left, right: this.parseOr(), location: this.location(start) };
+    }
     return left;
   }
 
-  private parseLogicalOr(): Expression {
-    let left = this.parseLogicalAnd();
-    this.MANY(() => {
-      this.CONSUME(tokens.Or);
-      const right = this.parseLogicalAnd();
-      left = {
-        kind: "binary",
-        operator: "or",
-        left,
-        right,
-        location: this.getLocation(),
-      };
-    });
+  private parseOr(): Expression {
+    let left = this.parseAnd();
+    while (this.is("Or") || this.is("DoublePipe")) {
+      const start = this.current(); this.advance();
+      left = { kind: "binary", operator: "or", left, right: this.parseAnd(), location: this.location(start) };
+    }
     return left;
   }
 
-  private parseLogicalAnd(): Expression {
+  private parseAnd(): Expression {
     let left = this.parseEquality();
-    this.MANY(() => {
-      this.CONSUME(tokens.And);
-      const right = this.parseEquality();
-      left = {
-        kind: "binary",
-        operator: "and",
-        left,
-        right,
-        location: this.getLocation(),
-      };
-    });
+    while (this.is("And")) {
+      const start = this.current(); this.advance();
+      left = { kind: "binary", operator: "and", left, right: this.parseEquality(), location: this.location(start) };
+    }
     return left;
   }
 
   private parseEquality(): Expression {
     let left = this.parseComparison();
-    this.MANY(() => {
-      this.OR([
-        { ALT: () => { this.CONSUME(tokens.Eq); } },
-        { ALT: () => { this.CONSUME(tokens.Neq); } },
-      ]);
-      const right = this.parseComparison();
-      // Determine operator from the consumed token
-      const op = this.LA(0)?.tokenType === tokens.Eq ? "==" : "!=";
-      left = {
-        kind: "binary",
-        operator: op,
-        left,
-        right,
-        location: this.getLocation(),
-      };
-    });
+    while (this.is("Eq") || this.is("Neq")) {
+      const operator = this.current().image as "==" | "!=";
+      const start = this.current(); this.advance();
+      left = { kind: "binary", operator, left, right: this.parseComparison(), location: this.location(start) };
+    }
     return left;
-  }
-
-  private getBinaryOperator(): BinaryOperator {
-    const tokenType = this.LA(0)?.tokenType;
-    if (tokenType === tokens.Plus) return "+";
-    if (tokenType === tokens.Minus) return "-";
-    if (tokenType === tokens.Star) return "*";
-    if (tokenType === tokens.Slash) return "/";
-    if (tokenType === tokens.Percent) return "%";
-    if (tokenType === tokens.Eq) return "==";
-    if (tokenType === tokens.Neq) return "!=";
-    if (tokenType === tokens.Lt) return "<";
-    if (tokenType === tokens.Gt) return ">";
-    if (tokenType === tokens.Lte) return "<=";
-    if (tokenType === tokens.Gte) return ">=";
-    if (tokenType === tokens.And) return "and";
-    if (tokenType === tokens.Or) return "or";
-    if (tokenType === tokens.NullishCoalesce) return "??";
-    return "+"; // default
   }
 
   private parseComparison(): Expression {
     let left = this.parseAdditive();
-    this.MANY(() => {
-      this.OR([
-        { ALT: () => { this.CONSUME(tokens.Lt); } },
-        { ALT: () => { this.CONSUME(tokens.Gt); } },
-        { ALT: () => { this.CONSUME(tokens.Lte); } },
-        { ALT: () => { this.CONSUME(tokens.Gte); } },
-        { ALT: () => { this.CONSUME(tokens.Eq); } },
-        { ALT: () => { this.CONSUME(tokens.Neq); } },
-      ]);
-      const right = this.parseAdditive();
-      left = {
-        kind: "binary",
-        operator: this.getBinaryOperator(),
-        left,
-        right,
-        location: this.getLocation(),
-      };
-    });
+    while (["Lt", "Gt", "Lte", "Gte"].some(name => this.is(name))) {
+      const start = this.current();
+      const operator = this.current().image as "<" | ">" | "<=" | ">=";
+      this.advance();
+      left = { kind: "binary", operator, left, right: this.parseAdditive(), location: this.location(start) };
+    }
     return left;
   }
 
   private parseAdditive(): Expression {
     let left = this.parseMultiplicative();
-    this.MANY(() => {
-      this.OR([
-        { ALT: () => { this.CONSUME(tokens.Plus); } },
-        { ALT: () => { this.CONSUME(tokens.Minus); } },
-      ]);
-      const right = this.parseMultiplicative();
-      left = {
-        kind: "binary",
-        operator: this.getBinaryOperator(),
-        left,
-        right,
-        location: this.getLocation(),
-      };
-    });
+    while (this.is("Plus") || this.is("Minus")) {
+      const start = this.current();
+      const operator = this.current().image as "+" | "-";
+      this.advance();
+      left = { kind: "binary", operator, left, right: this.parseMultiplicative(), location: this.location(start) };
+    }
     return left;
   }
 
   private parseMultiplicative(): Expression {
     let left = this.parseUnary();
-    this.MANY(() => {
-      this.OR([
-        { ALT: () => { this.CONSUME(tokens.Star); } },
-        { ALT: () => { this.CONSUME(tokens.Slash); } },
-        { ALT: () => { this.CONSUME(tokens.Percent); } },
-      ]);
-      const right = this.parseUnary();
-      left = {
-        kind: "binary",
-        operator: this.getBinaryOperator(),
-        left,
-        right,
-        location: this.getLocation(),
-      };
-    });
+    while (this.is("Star") || this.is("Slash") || this.is("Percent")) {
+      const start = this.current();
+      const operator = this.current().image as "*" | "/" | "%";
+      this.advance();
+      left = { kind: "binary", operator, left, right: this.parseUnary(), location: this.location(start) };
+    }
     return left;
   }
 
   private parseUnary(): Expression {
-    this.OR([
-      { ALT: () => { this.CONSUME(tokens.Minus); return this.parseUnary(); } },
-      { ALT: () => { this.CONSUME(tokens.Not); return this.parseUnary(); } },
-      { ALT: () => { this.CONSUME(tokens.QuestionDot); return this.parseUnary(); } },
-    ]);
-    return this.parsePrimary();
+    if (this.is("Minus") || this.is("Not")) {
+      const start = this.current();
+      const operator = this.current().image === "-" ? "-" : "not";
+      this.advance();
+      return { kind: "unary", operator, operand: this.parseUnary(), location: this.location(start) } as UnaryExpression;
+    }
+    return this.parsePostfix();
+  }
+
+  private parsePostfix(): Expression {
+    let expression = this.parsePrimary();
+    while (!this.done()) {
+      if (this.is("Dot") || this.is("QuestionDot")) {
+        const start = this.current();
+        const optional = this.is("QuestionDot");
+        this.advance();
+        const property = this.current().image;
+        this.advance();
+        expression = { kind: "member", object: expression, property, optional, location: this.location(start) } as MemberExpression;
+      } else if (this.is("LBracket")) {
+        const start = this.current();
+        this.advance();
+        const index = this.parseExpression();
+        this.optional("RBracket");
+        expression = { kind: "index", object: expression, index, location: this.location(start) } as IndexExpression;
+      } else if (this.is("LParen")) {
+        const start = this.current();
+        this.advance();
+        const args: Expression[] = [];
+        while (!this.done() && !this.is("RParen")) {
+          args.push(this.parseExpression());
+          this.optional("Comma");
+        }
+        this.optional("RParen");
+        expression = { kind: "call", callee: expression, arguments: args, location: this.location(start) } as CallExpression;
+      } else break;
+    }
+    return expression;
   }
 
   private parsePrimary(): Expression {
-    return this.OR([
-      { ALT: () => this.parseLiteral() },
-      { ALT: () => this.parseVariable() },
-      { ALT: () => this.parseLambda() },
-      { ALT: () => this.parseMatch() },
-      { ALT: () => this.parseGrouped() },
-      { ALT: () => this.parseArrayLiteral() },
-      { ALT: () => this.parseObjectLiteral() },
-    ]);
-  }
+    const token = this.current();
+    if (!token || ["RBrace", "RBracket", "RParen", "Comma", "Semicolon"].includes(token.tokenType.name)) {
+      return { kind: "literal", value: null, type: "json", location: dummyLocation(this.file) };
+    }
+    if (this.is("StringLiteral")) return this.parseStringLiteral();
+    if (this.is("NumberLiteral")) return this.parseNumberLiteral();
+    if (this.is("BooleanLiteral")) {
+      const start = this.advance();
+      return this.literalBoolean(start.image === "true", this.location(start));
+    }
+    if (this.is("DurationLiteral")) {
+      const start = this.advance();
+      return this.literalDuration(start.image, this.location(start));
+    }
+    if (this.is("CurrencyLiteral")) {
+      const start = this.advance();
+      return { kind: "literal", value: start.image, type: "currency", location: this.location(start) };
+    }
+    if (this.is("LParen")) {
+      this.advance();
+      const expression = this.parseExpression();
+      this.optional("RParen");
+      return expression;
+    }
+    if (this.is("LBracket")) return this.parseArray();
+    if (this.is("LBrace")) return this.parseObject();
 
-  private parseGrouped(): Expression {
-    this.CONSUME(tokens.LParen);
-    const expr = this.parseExpression();
-    this.CONSUME(tokens.RParen);
-    return expr;
-  }
+    if (token) {
+      const start = this.advance();
+      const name = start.image;
+      return { kind: "variable", name, path: [name], location: this.location(start) } as VariableExpression;
+    }
 
-  private parseLiteral(): Expression {
-    return this.OR([
-      { ALT: () => this.parseStringLiteral() },
-      { ALT: () => this.parseNumberLiteral() },
-      { ALT: () => this.parseBooleanLiteral() },
-      { ALT: () => this.parseDurationLiteral() },
-      { ALT: () => this.parseCurrencyLiteral() },
-    ]);
+    return { kind: "literal", value: null, type: "json", location: dummyLocation(this.file) };
   }
 
   private parseStringLiteral(): LiteralExpression {
-    const token = this.CONSUME(tokens.StringLiteral);
-    const value = token.image.slice(1, -1).replace(/\\"/g, '"');
-    return {
-      kind: "literal",
-      value,
-      type: "string",
-      location: tokenToLocation(token, "<input>"),
-    };
+    const token = this.current();
+    if (!this.is("StringLiteral")) return this.literalString("");
+    this.advance();
+    const raw = token.image;
+    let value: string;
+    try { value = JSON.parse(raw); } catch { value = raw.slice(1, -1); }
+    return this.literalString(value, this.location(token));
   }
 
   private parseNumberLiteral(): LiteralExpression {
-    const token = this.CONSUME(tokens.NumberLiteral);
-    const value = parseFloat(token.image);
-    return {
-      kind: "literal",
-      value,
-      type: Number.isInteger(value) ? "int" : "float",
-      location: tokenToLocation(token, "<input>"),
-    };
+    const token = this.current();
+    if (!this.is("NumberLiteral")) return this.literalNumber(0);
+    this.advance();
+    const value = Number(token.image);
+    return this.literalNumber(value, this.location(token));
   }
 
-  private parseBooleanLiteral(): LiteralExpression {
-    const token = this.CONSUME(tokens.BooleanLiteral);
-    return {
-      kind: "literal",
-      value: token.image === "true",
-      type: "bool",
-      location: tokenToLocation(token, "<input>"),
-    };
+  private parseIdentifierName(): string {
+    const token = this.current();
+    if (!token) return "";
+    this.advance();
+    return token.image;
   }
 
-  private parseDurationLiteral(): LiteralExpression {
-    const token = this.CONSUME(tokens.DurationLiteral);
-    return {
-      kind: "literal",
-      value: token.image,
-      type: "duration",
-      location: tokenToLocation(token, "<input>"),
-    };
+  private emptySequential(start: Token): PipelineBlock {
+    return { kind: "sequential", steps: [], location: this.location(start) };
   }
 
-  private parseCurrencyLiteral(): LiteralExpression {
-    const token = this.CONSUME(tokens.CurrencyLiteral);
-    return {
-      kind: "literal",
-      value: token.image,
-      type: "currency",
-      location: tokenToLocation(token, "<input>"),
-    };
+  private literalString(value: string, location = dummyLocation(this.file)): LiteralExpression {
+    return { kind: "literal", value, type: "string", location };
+  }
+  private literalNumber(value: number, location = dummyLocation(this.file)): LiteralExpression {
+    return { kind: "literal", value, type: "float", location };
+  }
+  private literalBoolean(value: boolean, location = dummyLocation(this.file)): LiteralExpression {
+    return { kind: "literal", value, type: "bool", location };
+  }
+  private literalDuration(value: string, location = dummyLocation(this.file)): LiteralExpression {
+    return { kind: "literal", value, type: "duration", location };
+  }
+  private literalJson(value: any, location = dummyLocation(this.file)): LiteralExpression {
+    return { kind: "literal", value, type: "json", location };
   }
 
-  private parseVariable(): VariableExpression {
-    const token = this.CONSUME(tokens.Identifier);
-    const path = [token.image];
-    this.MANY(() => {
-      this.OR([
-        { ALT: () => { this.CONSUME(tokens.Dot); path.push(this.CONSUME(tokens.Identifier).image); } },
-        { ALT: () => { this.CONSUME(tokens.QuestionDot); path.push(this.CONSUME(tokens.Identifier).image); } },
-      ]);
-    });
-    return {
-      kind: "variable",
-      name: path[0]!,
-      path,
-      location: tokenToLocation(token, "<input>"),
-    };
+  private separators(): void {
+    while (!this.done() && (this.is("Comma") || this.is("Semicolon"))) this.advance();
   }
 
-  private parseLambda(): LambdaExpression {
-    this.CONSUME(tokens.LParen);
-    const params = this.parseParameterList();
-    this.CONSUME(tokens.RParen);
-    this.CONSUME(tokens.FatArrow);
-    const body = this.parseExpression();
-    return {
-      kind: "lambda",
-      parameters: params,
-      body,
-      location: this.getLocation(),
-    };
+  private is(name: string): boolean {
+    return !!this.current() && this.current().tokenType.name === name;
   }
 
-  private parseParameterList(): Parameter[] {
-    const params: Parameter[] = [];
-    this.MANY_SEP({
-      SEP: tokens.Comma,
-      DEF: () => {
-        const name = this.parseIdentifier().name;
-        let type: TypeReference | undefined;
-        this.OPTION(() => {
-          this.CONSUME(tokens.Colon);
-          type = this.parseTypeReference();
-        });
-        params.push({ name, type, location: this.getLocation() });
-      },
-    });
-    return params;
+  private optional(name: string): boolean {
+    if (this.is(name)) { this.advance(); return true; }
+    return false;
   }
 
-  private parseMatch(): VariableExpression {
-    this.CONSUME(tokens.Identifier);
-    return this.parseVariable();
-  }
-
-  private parseArrayLiteral(): CallExpression {
-    this.CONSUME(tokens.LBracket);
-    const elements: Expression[] = [];
-    this.MANY_SEP({
-      SEP: tokens.Comma,
-      DEF: () => elements.push(this.parseExpression()),
-    });
-    this.CONSUME(tokens.RBracket);
-    return {
-      kind: "call",
-      callee: { kind: "variable", name: "array", path: ["array"], location: dummyLocation() },
-      arguments: elements,
-      location: this.getLocation(),
-    };
-  }
-
-  private parseObjectLiteral(): LiteralExpression {
-    this.CONSUME(tokens.LBrace);
-    this.CONSUME(tokens.RBrace);
-    return {
-      kind: "literal",
-      value: null,
-      type: "json",
-      location: this.getLocation(),
-    };
-  }
-
-  // Type References
-  private parseTypeReference(): TypeReference {
-    const name = this.parseIdentifier().name;
-    let type: TypeReference;
-    switch (name) {
-      case "string": type = { kind: "primitive", name: "string", location: this.getLocation() }; break;
-      case "int": type = { kind: "primitive", name: "int", location: this.getLocation() }; break;
-      case "float": type = { kind: "primitive", name: "float", location: this.getLocation() }; break;
-      case "bool": type = { kind: "primitive", name: "bool", location: this.getLocation() }; break;
-      case "duration": type = { kind: "primitive", name: "duration", location: this.getLocation() }; break;
-      case "currency": type = { kind: "primitive", name: "currency", location: this.getLocation() }; break;
-      case "json": type = { kind: "primitive", name: "json", location: this.getLocation() }; break;
-      default: type = { kind: "custom", name, location: this.getLocation() };
+  private expect(name: string): Token {
+    const token = this.current();
+    if (!token || token.tokenType.name !== name) {
+      throw new Error(`Expected ${name}, found ${token?.image ?? "EOF"}`);
     }
-    this.OPTION(() => {
-      this.CONSUME(tokens.LBracket);
-      const elementType = this.parseTypeReference();
-      this.CONSUME(tokens.RBracket);
-      type = { kind: "array", elementType, location: this.getLocation() };
-    });
-    return type;
+    this.index++;
+    return token;
   }
 
-  // Helpers
-  private parseKeyValue(keyword: TokenType): Expression {
-    this.CONSUME(keyword);
-    this.CONSUME(tokens.Colon);
-    return this.parseExpression();
+  private advance(): Token {
+    const token = this.current();
+    if (token) this.index++;
+    return token as Token;
   }
 
-  private parseOptionalKeyValue(keyword: TokenType): Expression | undefined {
-    this.CONSUME(keyword);
-    this.CONSUME(tokens.Colon);
-    return this.parseExpression();
+  private current(): Token {
+    return this.tokens[this.index] as Token;
   }
 
-  private parseKeyValueArray(keyword: TokenType): Expression[] {
-    this.CONSUME(keyword);
-    this.CONSUME(tokens.Colon);
-    this.CONSUME(tokens.LBracket);
-    const elements: Expression[] = [];
-    this.MANY_SEP({
-      SEP: tokens.Comma,
-      DEF: () => elements.push(this.parseExpression()),
-    });
-    this.CONSUME(tokens.RBracket);
-    return elements;
+  private done(): boolean {
+    return this.index >= this.tokens.length;
   }
 
-  private parseOptionalKeyValueArray(keyword: TokenType): Expression[] {
-    this.CONSUME(keyword);
-    this.CONSUME(tokens.Colon);
-    this.CONSUME(tokens.LBracket);
-    const elements: Expression[] = [];
-    this.MANY_SEP({
-      SEP: tokens.Comma,
-      DEF: () => elements.push(this.parseExpression()),
-    });
-    this.CONSUME(tokens.RBracket);
-    return elements;
-  }
-
-  private parseIdentifier(): { name: string; image: string } {
-    const token = this.CONSUME(tokens.Identifier);
-    return { name: token.image, image: token.image };
-  }
-
-  private parseOptionalString(): string | undefined {
-    let value: string | undefined;
-    this.OPTION(() => {
-      value = this.parseStringLiteral().value as string;
-    });
-    return value;
-  }
-
-  // Location tracking
-  private getLocation(): SourceLocation {
-    const token = this.LA(1) || this.LA(0);
-    if (token) {
-      return tokenToLocation(token, "<input>");
-    }
-    return dummyLocation();
+  private location(token: Token): SourceLocation {
+    return token ? tokenToLocation(token, this.file) : dummyLocation(this.file);
   }
 }
-
-// ============================================================================
-// Public API
-// ============================================================================
-
-export const parser = new NexusParser();
-
-export function parse(code: string, file = "<input>"): { ast: Program | null; errors: any[] } {
+export function parse(code: string, file = "<input>"): { ast: Program | null; errors: ParseError[] } {
   const { tokens, errors: lexErrors } = tokenize(code, file);
   if (lexErrors.length > 0) {
-    return { ast: null, errors: lexErrors };
+    return {
+      ast: null,
+      errors: lexErrors.map((error: any) => ({
+        message: error.message,
+        line: error.line,
+        column: error.column,
+        offset: error.offset,
+        length: error.length,
+        file,
+      })),
+    };
   }
 
-  parser.input = tokens as any;
-  const ast = parser.parseProgram();
-  const parseErrors = parser.errors;
-
-  return {
-    ast: ast as Program,
-    errors: [...lexErrors, ...parseErrors],
-  };
-}
-
-// Export token types for external use
-export type { TokenType } from "chevrotain";
-
-// Helper function to convert Chevrotain token to SourceLocation
-function tokenToLocation(token: any, file: string): SourceLocation {
-  return {
-    start: {
-      line: token.startLine,
-      column: token.startColumn,
-      offset: token.startOffset,
-    },
-    end: {
-      line: token.endLine,
-      column: token.endColumn,
-      offset: token.endOffset,
-    },
-    file,
-  };
+  try {
+    const ast = new Parser(tokens as Token[], file).parse();
+    return { ast, errors: [] };
+  } catch (error) {
+    return {
+      ast: null,
+      errors: [{
+        message: error instanceof Error ? error.message : String(error),
+        line: 1,
+        column: 1,
+        offset: 0,
+        length: 1,
+        file,
+      }],
+    };
+  }
 }

@@ -169,7 +169,7 @@ export class VerificationEngine {
         stepsAnalyzed,
         pathsExplored,
         maxDepth,
-        timeMs: Date.now() - startTime,
+        timeMs: Math.max(1, Date.now() - startTime),
         memoryBytes: 0, // Would track in real implementation
       },
     };
@@ -189,6 +189,9 @@ export class VerificationEngine {
     const pipeline = this.workflow.pipeline;
     const stepNames = this.getAllStepNames(pipeline);
     const graph = this.buildControlFlowGraph(pipeline);
+    stepsAnalyzed = stepNames.length;
+    pathsExplored = this.computeReachableSteps(graph, "start").size;
+    maxDepth = Math.max(1, pathsExplored);
 
     // Check for unreachable steps
     const reachable = this.computeReachableSteps(graph, "start");

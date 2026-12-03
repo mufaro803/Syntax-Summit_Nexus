@@ -6,6 +6,8 @@
 import { createToken, Lexer, TokenType } from "chevrotain";
 import { SourceLocation, Position } from "../ast/types";
 
+export type { TokenType } from "chevrotain";
+
 // ============================================================================
 // Token Definitions
 // ============================================================================
@@ -32,12 +34,20 @@ export const Else = createToken({ name: "Else", pattern: /else/ });
 export const Loop = createToken({ name: "Loop", pattern: /loop/ });
 export const While = createToken({ name: "While", pattern: /while/ });
 export const MaxAttempts = createToken({ name: "MaxAttempts", pattern: /max_attempts/ });
+export const MaxIterations = createToken({ name: "MaxIterations", pattern: /max_iterations/ });
 export const Max = createToken({ name: "Max", pattern: /max/ });
 export const Human = createToken({ name: "Human", pattern: /human/ });
 export const Verify = createToken({ name: "Verify", pattern: /verify/ });
 export const Observe = createToken({ name: "Observe", pattern: /observe/ });
 export const Invariant = createToken({ name: "Invariant", pattern: /invariant/ });
 export const OnErrors = createToken({ name: "OnErrors", pattern: /on_errors/ });
+export const OnStepStart = createToken({ name: "OnStepStart", pattern: /on_step_start/ });
+export const OnStepComplete = createToken({ name: "OnStepComplete", pattern: /on_step_complete/ });
+export const OnStepFailure = createToken({ name: "OnStepFailure", pattern: /on_step_failure/ });
+export const OnFailure = createToken({ name: "OnFailure", pattern: /on_failure/ });
+export const OnWorkflowStart = createToken({ name: "OnWorkflowStart", pattern: /on_workflow_start/ });
+export const OnWorkflowComplete = createToken({ name: "OnWorkflowComplete", pattern: /on_workflow_complete/ });
+export const OnVerificationFailure = createToken({ name: "OnVerificationFailure", pattern: /on_verification_failure/ });
 export const On = createToken({ name: "On", pattern: /on/ });
 export const Requires = createToken({ name: "Requires", pattern: /requires/ });
 export const Ensures = createToken({ name: "Ensures", pattern: /ensures/ });
@@ -163,12 +173,20 @@ export const allTokens = [
   Loop,
   While,
   MaxAttempts,
+  MaxIterations,
   Max,
   Human,
   Verify,
   Observe,
   Invariant,
   OnErrors,
+  OnStepStart,
+  OnStepComplete,
+  OnStepFailure,
+  OnFailure,
+  OnWorkflowStart,
+  OnWorkflowComplete,
+  OnVerificationFailure,
   On,
   Requires,
   Ensures,
@@ -188,10 +206,10 @@ export const allTokens = [
   Optional,
   // Literals
   StringLiteral,
-  NumberLiteral,
-  BooleanLiteral,
   DurationLiteral,
   CurrencyLiteral,
+  NumberLiteral,
+  BooleanLiteral,
   // Operators (longer first)
   NullishCoalesce,
   QuestionDot,
