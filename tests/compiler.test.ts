@@ -169,6 +169,38 @@ describe("Compiler", () => {
     });
 
     describe("Compiler Integration", () => {
+        it("compiles gates as fail-closed checks for Python and TypeScript", async () => {
+            const code = `
+                workflow "Guarded" version "1.0.0" {
+                    gate classification {
+                        accepts: input.category in [billing, technical]
+                        requires_evidence: [input.ticket.subject]
+                        rejects_if: input.ticket.blocked
+                        on_failure: human_review
+                    }
+                    pipeline {
+                        step checked = classification(input.payload)
+                    }
+                    verify { terminates_within: 30s }
+                }
+            `;
+            const { ast, errors } = parse(code);
+            expect(errors).toHaveLength(0);
+            const workflow = ast!.declarations[0] as any;
+
+            const python = await new PythonGenerator().generate(workflow, { target: "python", outputDir: "./dist" });
+            const pyCode = python.files.get("guarded.py")!;
+            expect(pyCode).toContain('if not ((context.get("input", {}).get("category") in ["billing", "technical"])):');
+            expect(pyCode).toContain("required evidence is missing");
+            expect(pyCode).toContain("self._gate_classification(context");
+
+            const typescript = await new TypeScriptGenerator().generate(workflow, { target: "typescript", outputDir: "./dist" });
+            const tsCode = typescript.files.get("guarded.ts")!;
+            expect(tsCode).toContain('["billing", "technical"].includes(context.input?.category)');
+            expect(tsCode).toContain("required evidence is missing");
+            expect(tsCode).toContain("this._gate_classification(context");
+        });
+
         it("compiles to all targets", async () => {
             const compiler = new Compiler();
             const targets = ["python", "typescript", "wasm"] as const;

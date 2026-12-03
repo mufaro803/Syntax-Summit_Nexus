@@ -47,6 +47,9 @@ workflow "Workflow Name" version "1.0.0" {
     // Agent definitions
     agent MyAgent { ... }
 
+    // Runtime evidence gates
+    gate approval { ... }
+
     // Tool definitions
     tool MyTool { ... }
 
@@ -151,6 +154,33 @@ pipeline {
     }
 }
 ```
+
+### Evidence Gates
+
+Gates check conditions and required evidence at runtime. A successful gate
+passes its input through unchanged; a failed gate stops execution. The
+`gate:failure` interpreter event includes the configured failure policy so an
+application can route the rejected item for human review.
+
+```nexus
+gate classification {
+    accepts: input.category in [billing, technical, account, general]
+    requires_evidence: [input.ticket.subject, input.ticket.body]
+    rejects_if: input.ticket.blocked
+    on_failure: human_review
+}
+
+pipeline {
+    step checked = classification(input.ticket)
+    step resolve = Resolver(ticket: checked)
+}
+```
+
+`accepts` must evaluate to a truthy value. Every `requires_evidence` expression
+must resolve to a non-null value, and a truthy `rejects_if` rejects the input.
+When `on_failure: human_review` is set, the runtime fails closed and emits the
+`gate:failure` event; the embedding application is responsible for handling
+that event and arranging review.
 
 ### Verification
 

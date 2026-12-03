@@ -3,7 +3,7 @@
  * Value representations for the interpreter
  */
 
-import { SourceLocation } from "../ast/types";
+import { SourceLocation, GateDeclaration } from "../ast/types";
 
 // ============================================================================
 // Base Value Types
@@ -104,6 +104,7 @@ export interface WorkflowValue extends BaseValue {
   name: string;
   version: string;
   agents: Map<string, AgentValue>;
+  gates: Map<string, GateDeclaration>;
   tools: Map<string, ToolValue>;
   pipeline: any;
   verification: any;

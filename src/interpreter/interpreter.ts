@@ -7,6 +7,7 @@ import {
   Program,
   WorkflowDeclaration,
   AgentDeclaration,
+  GateDeclaration,
   ToolDeclaration,
   TypeDeclaration,
   EnumDeclaration,
@@ -230,7 +231,7 @@ export class Interpreter extends EventEmitter {
   // Public API
   // ============================================================================
 
-  async interpret(program: Program): Promise<NexusValue> {
+  async interpret(program: Program, input: Record<string, any> = {}): Promise<NexusValue> {
     this.startTime = Date.now();
     this.stepCount = 0;
 
@@ -253,7 +254,7 @@ export class Interpreter extends EventEmitter {
       throw new NexusRuntimeError(`Workflow '${workflowName}' not found`, "WORKFLOW_NOT_FOUND");
     }
 
-    return this.executeWorkflow(workflow, {});
+    return this.executeWorkflow(workflow, input);
   }
 
   async executeWorkflow(workflow: WorkflowValue, input: Record<string, any>): Promise<NexusValue> {
@@ -264,6 +265,7 @@ export class Interpreter extends EventEmitter {
     const workflowEnv = this.context.globals.createChild();
 
     // Bind input variables
+    workflowEnv.define("input", fromJavaScript(input));
     for (const [key, value] of Object.entries(input)) {
       workflowEnv.define(key, fromJavaScript(value));
     }
@@ -361,6 +363,7 @@ export class Interpreter extends EventEmitter {
       name: decl.name,
       version: decl.version,
       agents: new Map(decl.agents.map(a => [a.name, this.context.agents.get(a.name)!])),
+      gates: new Map(decl.gates.map(gate => [gate.name, gate])),
       tools: new Map(decl.tools.map(t => [t.name, this.context.tools.get(t.name)!])),
       pipeline: decl.pipeline,
       verification: decl.verification,
@@ -533,6 +536,23 @@ export class Interpreter extends EventEmitter {
 
   private async evaluateBinary(expr: BinaryExpression, env: Environment): Promise<NexusValue> {
     const left = await this.evaluateExpression(expr.left, env);
+    if (expr.operator === "in") {
+      if (expr.right.kind === "literal" && expr.right.type === "json" && Array.isArray(expr.right.value)) {
+        const values = await Promise.all(expr.right.value.map(async (item: any) => {
+          if (item?.kind === "variable" && !env.has(item.name)) return stringValue(item.name);
+          return this.evaluateExpression(item, env);
+        }));
+        return booleanValue(values.some(value => equalValues(left, value)), expr.location);
+      }
+      const right = await this.evaluateExpression(expr.right, env);
+      if (right.type === "array") {
+        return booleanValue(right.elements.some(value => equalValues(left, value)), expr.location);
+      }
+      if (right.type === "string" && left.type === "string") {
+        return booleanValue(right.value.includes(left.value), expr.location);
+      }
+      return errorValue(`Right operand of 'in' must be an array or string, received ${right.type}`, "TYPE_MISMATCH", {}, expr.location);
+    }
     const right = await this.evaluateExpression(expr.right, env);
 
     // Handle nullish coalescing
@@ -808,15 +828,7 @@ export class Interpreter extends EventEmitter {
       }
 
       // Evaluate arguments
-      const args: Record<string, NexusValue> = {};
-      for (const [key, expr] of Object.entries(s.arguments)) {
-        args[key] = await this.evaluateExpression(expr, env);
-      }
-
-      // Execute step
-      const result = await this.executeStep(s.agent, Object.fromEntries(
-        Object.entries(args).map(([k, v]) => [k, toJavaScript(v)])
-      ));
+      const result = await this.executePipelineStep(s, env);
 
       // Bind result
       env.define(s.name, result);
@@ -847,13 +859,7 @@ export class Interpreter extends EventEmitter {
         return { name: kind, result: undefinedValue() };
       }
       const s = step as PipelineStep;
-      const args: Record<string, NexusValue> = {};
-      for (const [key, expr] of Object.entries(s.arguments)) {
-        args[key] = await this.evaluateExpression(expr, env);
-      }
-      const result = await this.executeStep(s.agent, Object.fromEntries(
-        Object.entries(args).map(([k, v]) => [k, toJavaScript(v)])
-      ));
+      const result = await this.executePipelineStep(s, env);
       return { name: s.name, result };
     });
 
@@ -863,6 +869,88 @@ export class Interpreter extends EventEmitter {
     }
 
     return arrayValue(results.map(r => r.result));
+  }
+
+  private async executePipelineStep(step: PipelineStep, env: Environment): Promise<NexusValue> {
+    const args: Record<string, NexusValue> = {};
+    for (const [key, expression] of Object.entries(step.arguments)) {
+      args[key] = await this.evaluateExpression(expression, env);
+    }
+    const gate = this.currentWorkflow?.gates.get(step.agent);
+    if (gate) return this.executeGate(gate, args, env);
+    return this.executeStep(step.agent, Object.fromEntries(
+      Object.entries(args).map(([key, value]) => [key, toJavaScript(value)])
+    ));
+  }
+
+  private async executeGate(
+    gate: GateDeclaration,
+    args: Record<string, NexusValue>,
+    env: Environment,
+  ): Promise<NexusValue> {
+    this.stepCount++;
+    if (this.stepCount > this.context.config.maxSteps) {
+      throw new NexusRuntimeError("Max steps exceeded", "MAX_STEPS_EXCEEDED");
+    }
+    this.emit("gate:start", { gate: gate.name, step: this.stepCount });
+
+    const missingEvidence: string[] = [];
+    for (const evidenceExpression of gate.requiresEvidence) {
+      const evidence = await this.evaluateExpression(evidenceExpression, env);
+      if (evidence.type === "undefined" || evidence.type === "null" || evidence.type === "error") {
+        missingEvidence.push(this.expressionPath(evidenceExpression));
+      }
+    }
+
+    const accepted = await this.evaluateExpression(gate.accepts, env);
+    const acceptanceCouldNotBeEvaluated =
+      accepted.type === "error" || accepted.type === "undefined" || accepted.type === "null";
+    const rejection = gate.rejectsIf ? await this.evaluateExpression(gate.rejectsIf, env) : undefined;
+    const rejectionCouldNotBeEvaluated = rejection
+      ? rejection.type === "error" || rejection.type === "undefined" || rejection.type === "null"
+      : false;
+    const rejectedByPredicate = rejection ? isTruthy(rejection) : false;
+
+    let reason: string | undefined;
+    if (missingEvidence.length > 0) {
+      reason = `required evidence is missing: ${missingEvidence.join(", ")}`;
+    } else if (acceptanceCouldNotBeEvaluated) {
+      reason = "acceptance condition could not be evaluated";
+    } else if (!isTruthy(accepted)) {
+      reason = "acceptance condition was false";
+    } else if (rejectionCouldNotBeEvaluated) {
+      reason = "rejection condition could not be evaluated";
+    } else if (rejectedByPredicate) {
+      reason = "rejection condition was true";
+    }
+
+    if (reason) {
+      const details = {
+        gate: gate.name,
+        reason,
+        onFailure: gate.onFailure,
+        missingEvidence,
+        value: toJavaScript(args["$0"] ?? args["input"] ?? args["value"] ?? objectValue(args)),
+      };
+      this.emit("gate:failure", details);
+      throw new NexusRuntimeError(
+        `Gate '${gate.name}' rejected the input: ${reason}${gate.onFailure === "human_review" ? "; human review is required" : ""}`,
+        "GATE_REJECTED",
+        gate.location,
+        gate.onFailure === "human_review" ? ["Route the item to a human reviewer before continuing"] : [],
+      );
+    }
+
+    this.emit("gate:pass", { gate: gate.name, evidenceCount: gate.requiresEvidence.length });
+    const positionalInput = args["$0"];
+    const namedInput = args["input"] ?? args["value"];
+    return positionalInput ?? namedInput ?? objectValue(args);
+  }
+
+  private expressionPath(expression: Expression): string {
+    if (expression.kind === "variable") return expression.path.join(".");
+    if (expression.kind === "member") return `${this.expressionPath(expression.object)}.${expression.property}`;
+    return "evidence";
   }
 
   private async executeBranch(pipeline: BranchPipeline, env: Environment): Promise<NexusValue> {

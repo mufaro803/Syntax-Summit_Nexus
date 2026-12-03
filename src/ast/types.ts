@@ -13,6 +13,15 @@ export interface SourceLocation {
   file: string;
 }
 
+export interface GateDeclaration extends BaseDeclaration {
+  kind: "gate";
+  name: string;
+  accepts: Expression;
+  requiresEvidence: Expression[];
+  rejectsIf?: Expression;
+  onFailure?: string;
+}
+
 export interface Position {
   line: number;
   column: number;
@@ -114,7 +123,7 @@ export type BinaryOperator =
   | "+" | "-" | "*" | "/" | "%"
   | "==" | "!=" | "<" | ">" | "<=" | ">="
   | "and" | "or"
-  | "??";  // nullish coalescing
+  | "??" | "in";  // nullish coalescing and membership
 
 export interface UnaryExpression extends BaseExpression {
   kind: "unary";
@@ -207,6 +216,7 @@ export interface PipelineStage {
 export type Statement =
   | WorkflowDeclaration
   | AgentDeclaration
+  | GateDeclaration
   | ToolDeclaration
   | TypeDeclaration
   | EnumDeclaration
@@ -224,6 +234,7 @@ export interface WorkflowDeclaration extends BaseDeclaration {
   version: string;
   metadata: WorkflowMetadata;
   agents: AgentDeclaration[];
+  gates: GateDeclaration[];
   tools: ToolDeclaration[];
   types: TypeDeclaration[];
   enums: EnumDeclaration[];

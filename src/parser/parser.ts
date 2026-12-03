@@ -12,6 +12,7 @@ import type {
   Program,
   WorkflowDeclaration,
   AgentDeclaration,
+  GateDeclaration,
   ToolDeclaration,
   TypeDeclaration,
   EnumDeclaration,
@@ -140,6 +141,7 @@ class Parser {
     const version = this.parseStringLiteral().value as string;
 
     const agents: AgentDeclaration[] = [];
+    const gates: GateDeclaration[] = [];
     const tools: ToolDeclaration[] = [];
     const types: TypeDeclaration[] = [];
     const enums: EnumDeclaration[] = [];
@@ -152,6 +154,7 @@ class Parser {
       this.separators();
       if (this.is("RBrace")) break;
       if (this.is("Agent")) agents.push(this.parseAgent());
+      else if (this.is("Gate")) gates.push(this.parseGate());
       else if (this.is("Tool")) tools.push(this.parseTool());
       else if (this.is("TypeKw")) types.push(this.parseType());
       else if (this.is("Enum")) enums.push(this.parseEnum());
@@ -181,10 +184,50 @@ class Parser {
       name,
       version,
       metadata: { description, author, tags, location: this.location(start) },
-      agents, tools, types, enums,
+      agents, gates, tools, types, enums,
       pipeline,
       verification,
       observation,
+      location: this.location(start),
+    };
+  }
+
+  private parseGate(): GateDeclaration {
+    const start = this.current();
+    this.expect("Gate");
+    const name = this.parseIdentifierName();
+    let accepts: Expression | undefined;
+    let requiresEvidence: Expression[] = [];
+    let rejectsIf: Expression | undefined;
+    let onFailure: string | undefined;
+
+    this.expect("LBrace");
+    while (!this.done() && !this.is("RBrace")) {
+      this.separators();
+      if (this.is("RBrace")) break;
+      const property = this.advance().image;
+      this.optional("Colon");
+      if (property === "accepts") accepts = this.parseExpression();
+      else if (property === "requires_evidence") requiresEvidence = this.parseArrayElements();
+      else if (property === "rejects_if") rejectsIf = this.parseExpression();
+      else if (property === "on_failure") {
+        const value = this.parseExpression();
+        onFailure = value.kind === "variable" ? value.name : value.kind === "literal" ? String(value.value) : undefined;
+      } else {
+        this.parseExpression();
+      }
+      this.separators();
+    }
+    this.optional("RBrace");
+
+    if (!accepts) throw new Error(`Gate '${name}' must define accepts`);
+    return {
+      kind: "gate",
+      name,
+      accepts,
+      requiresEvidence,
+      rejectsIf,
+      onFailure,
       location: this.location(start),
     };
   }
@@ -423,11 +466,13 @@ class Parser {
       while (!this.done() && !this.is("RParen")) {
         this.separators();
         if (this.is("RParen")) break;
-        if (this.is("Identifier") || this.current().tokenType.name !== "Identifier") {
+        if (this.is("Identifier") && this.peek()?.tokenType.name === "Colon") {
           const key = this.advance().image;
-          this.optional("Colon");
+          this.advance();
           args[key] = this.parseExpression();
-        } else break;
+        } else {
+          args[`$${Object.keys(args).length}`] = this.parseExpression();
+        }
         this.optional("Comma");
       }
       this.optional("RParen");
@@ -648,9 +693,9 @@ class Parser {
 
   private parseComparison(): Expression {
     let left = this.parseAdditive();
-    while (["Lt", "Gt", "Lte", "Gte"].some(name => this.is(name))) {
+    while (["Lt", "Gt", "Lte", "Gte", "In"].some(name => this.is(name))) {
       const start = this.current();
-      const operator = this.current().image as "<" | ">" | "<=" | ">=";
+      const operator = this.current().image as "<" | ">" | "<=" | ">=" | "in";
       this.advance();
       left = { kind: "binary", operator, left, right: this.parseAdditive(), location: this.location(start) };
     }
@@ -832,6 +877,10 @@ class Parser {
 
   private current(): Token {
     return this.tokens[this.index] as Token;
+  }
+
+  private peek(): Token | undefined {
+    return this.tokens[this.index + 1];
   }
 
   private done(): boolean {

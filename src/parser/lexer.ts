@@ -16,6 +16,10 @@ export type { TokenType } from "chevrotain";
 export const Workflow = createToken({ name: "Workflow", pattern: /workflow/ });
 export const Version = createToken({ name: "Version", pattern: /version/ });
 export const Agent = createToken({ name: "Agent", pattern: /agent/ });
+export const Gate = createToken({ name: "Gate", pattern: /gate\b/ });
+export const Accepts = createToken({ name: "Accepts", pattern: /accepts\b/ });
+export const RequiresEvidence = createToken({ name: "RequiresEvidence", pattern: /requires_evidence\b/ });
+export const RejectsIf = createToken({ name: "RejectsIf", pattern: /rejects_if\b/ });
 export const Tools = createToken({ name: "Tools", pattern: /tools/ });
 export const Tool = createToken({ name: "Tool", pattern: /tool/ });
 export const TypeKw = createToken({ name: "TypeKw", pattern: /type/ });
@@ -36,7 +40,7 @@ export const While = createToken({ name: "While", pattern: /while/ });
 export const MaxAttempts = createToken({ name: "MaxAttempts", pattern: /max_attempts/ });
 export const MaxIterations = createToken({ name: "MaxIterations", pattern: /max_iterations/ });
 export const Max = createToken({ name: "Max", pattern: /max/ });
-export const Human = createToken({ name: "Human", pattern: /human/ });
+export const Human = createToken({ name: "Human", pattern: /human\b/ });
 export const Verify = createToken({ name: "Verify", pattern: /verify/ });
 export const Observe = createToken({ name: "Observe", pattern: /observe/ });
 export const Invariant = createToken({ name: "Invariant", pattern: /invariant/ });
@@ -109,6 +113,7 @@ export const Gte = createToken({ name: "Gte", pattern: />=/ });
 export const And = createToken({ name: "And", pattern: /and/ });
 export const Or = createToken({ name: "Or", pattern: /or/ });
 export const Not = createToken({ name: "Not", pattern: /not/ });
+export const In = createToken({ name: "In", pattern: /in\b/ });
 export const NullishCoalesce = createToken({ name: "NullishCoalesce", pattern: /\?\?/ });
 export const Arrow = createToken({ name: "Arrow", pattern: /->/ });
 export const FatArrow = createToken({ name: "FatArrow", pattern: /=>/ });
@@ -155,6 +160,10 @@ export const allTokens = [
   Workflow,
   Version,
   Agent,
+  Gate,
+  Accepts,
+  RequiresEvidence,
+  RejectsIf,
   Tools,
   Tool,
   TypeKw,
@@ -230,6 +239,7 @@ export const allTokens = [
   And,
   Or,
   Not,
+  In,
   Colon,
   Semicolon,
   Comma,
@@ -305,6 +315,10 @@ export const tokens = {
   Workflow,
   Version,
   Agent,
+  Gate,
+  Accepts,
+  RequiresEvidence,
+  RejectsIf,
   Tools,
   Tool,
   TypeKw,
@@ -369,6 +383,7 @@ export const tokens = {
   And,
   Or,
   Not,
+  In,
   NullishCoalesce,
   QuestionDot,
   Arrow,

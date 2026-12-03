@@ -134,7 +134,7 @@ program
 
             // Run interpreter
             const interpreter = new Interpreter({ mockLLM: options.mock });
-            const result = await interpreter.interpret(ast);
+            const result = await interpreter.interpret(ast, input);
 
             spinner.succeed("Workflow completed");
 

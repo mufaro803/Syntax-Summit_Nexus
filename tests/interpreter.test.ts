@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { parse } from "../src/parser";
 import { Interpreter } from "../src/interpreter";
+import { toJavaScript } from "../src/interpreter/values";
 
 describe("Interpreter", () => {
     let interpreter: Interpreter;
@@ -120,6 +121,63 @@ describe("Interpreter", () => {
             // Test false branch
             const resultFalse = await interpreter.interpret(ast!, { flag: false });
             expect(resultFalse).toBeDefined();
+        });
+    });
+
+    describe("Evidence gates", () => {
+        const workflow = `
+            workflow "Guarded" version "1.0.0" {
+                gate classification {
+                    accepts: input.category in [billing, technical]
+                    requires_evidence: [input.ticket.subject]
+                    rejects_if: input.ticket.blocked
+                    on_failure: human_review
+                }
+                pipeline {
+                    step checked = classification(input.payload)
+                }
+                verify { terminates_within: 10s }
+            }
+        `;
+
+        it("passes the original input through when acceptance and evidence checks pass", async () => {
+            const { ast, errors } = parse(workflow);
+            expect(errors).toHaveLength(0);
+
+            const result = await interpreter.interpret(ast!, {
+                category: "billing",
+                ticket: { subject: "Invoice question", blocked: false },
+                payload: { category: "billing", resolution: "refund" },
+            });
+
+            expect(toJavaScript(result)).toEqual({ category: "billing", resolution: "refund" });
+        });
+
+        it("fails closed and emits escalation details when evidence is missing", async () => {
+            const { ast, errors } = parse(workflow);
+            expect(errors).toHaveLength(0);
+            const failure = new Promise<any>(resolve => interpreter.once("gate:failure", resolve));
+
+            await expect(interpreter.interpret(ast!, {
+                category: "billing",
+                payload: { category: "billing" },
+            })).rejects.toMatchObject({ code: "GATE_REJECTED" });
+
+            await expect(failure).resolves.toMatchObject({
+                gate: "classification",
+                onFailure: "human_review",
+                missingEvidence: ["input.ticket.subject"],
+            });
+        });
+
+        it("rejects values outside the accepted set", async () => {
+            const { ast, errors } = parse(workflow);
+            expect(errors).toHaveLength(0);
+            await expect(interpreter.interpret(ast!, {
+                category: "other",
+                ticket: { subject: "Request", blocked: false },
+                payload: { category: "other" },
+            })).rejects.toThrow("acceptance condition was false");
         });
     });
 

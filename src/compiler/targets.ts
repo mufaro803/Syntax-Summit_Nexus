@@ -6,6 +6,7 @@
 import {
   WorkflowDeclaration,
   AgentDeclaration,
+  GateDeclaration,
   ToolDeclaration,
   TypeDeclaration,
   EnumDeclaration,
@@ -220,8 +221,10 @@ export class PythonGenerator {
     this.indent--;
     this.emit('');
 
+    this.generateGateMethods(workflow.gates);
+
     // Pipeline steps
-    this.generatePipelineSteps(workflow.pipeline);
+    this.generatePipelineSteps(workflow.pipeline, workflow.gates);
     this.emit('');
 
     // Verification
@@ -235,12 +238,12 @@ export class PythonGenerator {
     this.emit('');
   }
 
-  private generatePipelineSteps(pipeline: PipelineBlock): void {
+  private generatePipelineSteps(pipeline: PipelineBlock, gates: GateDeclaration[]): void {
     if (pipeline.kind !== "sequential") return;
 
     this.emit('async def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:');
     this.indent++;
-    this.emit('context = dict(input_data)');
+    this.emit('context = {"input": input_data, **input_data}');
     this.emit('');
 
     for (const step of pipeline.steps) {
@@ -268,7 +271,14 @@ export class PythonGenerator {
       this.emit('}');
 
       // Execute
-      this.emit(`${s.name}_result = await self.run_agent("${s.agent}", **${s.name}_args)`);
+      const gate = gates.find(candidate => candidate.name === s.agent);
+      if (gate) {
+        const value = s.arguments["$0"] ?? s.arguments["input"] ?? s.arguments["value"];
+        const gateInput = value ? this.expressionToPython(value, "context") : `${s.name}_args`;
+        this.emit(`${s.name}_result = self._gate_${gate.name}(context, ${gateInput})`);
+      } else {
+        this.emit(`${s.name}_result = await self.run_agent("${s.agent}", **${s.name}_args)`);
+      }
       this.emit(`context["${s.name}"] = ${s.name}_result`);
       this.emit('');
 
@@ -279,6 +289,33 @@ export class PythonGenerator {
 
     this.emit('return context');
     this.indent--;
+  }
+
+  private generateGateMethods(gates: GateDeclaration[]): void {
+    for (const gate of gates) {
+      const escalation = gate.onFailure === "human_review" ? "; human review required" : "";
+      this.emit(`def _gate_${gate.name}(self, context: Dict[str, Any], value: Any) -> Any:`);
+      this.indent++;
+      this.emit(`if not (${this.expressionToPython(gate.accepts, "context")}):`);
+      this.indent++;
+      this.emit(`raise ValueError("Gate ${gate.name} rejected: acceptance condition was false${escalation}")`);
+      this.indent--;
+      for (const evidence of gate.requiresEvidence) {
+        this.emit(`if ${this.expressionToPython(evidence, "context")} is None:`);
+        this.indent++;
+        this.emit(`raise ValueError("Gate ${gate.name} rejected: required evidence is missing${escalation}")`);
+        this.indent--;
+      }
+      if (gate.rejectsIf) {
+        this.emit(`if ${this.expressionToPython(gate.rejectsIf, "context")}:`);
+        this.indent++;
+        this.emit(`raise ValueError("Gate ${gate.name} rejected by rejection condition${escalation}")`);
+        this.indent--;
+      }
+      this.emit('return value');
+      this.indent--;
+      this.emit('');
+    }
   }
 
   private generateVerification(verification: VerificationBlock): void {
@@ -314,13 +351,37 @@ export class PythonGenerator {
           return `context.get("${expr.name}")`;
         }
         return `context.get("${expr.path[0]}", {}).get("${expr.path.slice(1).join('").get("')}")`;
+      case "member":
+        return this.memberExpressionToPython(expr, context);
       case "binary":
+        if (expr.operator === "in" && expr.right.kind === "literal" && expr.right.type === "json" && Array.isArray(expr.right.value)) {
+          const values = (expr.right.value as Expression[]).map(value =>
+            value.kind === "variable" && value.path.length === 1
+              ? `"${value.name}"`
+              : this.expressionToPython(value, context)
+          );
+          return `(${this.expressionToPython(expr.left, context)} in [${values.join(", ")}])`;
+        }
         return `(${this.expressionToPython(expr.left, context)} ${expr.operator} ${this.expressionToPython(expr.right, context)})`;
       case "call":
         return `${this.expressionToPython(expr.callee, context)}(${expr.arguments.map(a => this.expressionToPython(a, context)).join(', ')})`;
       default:
         return `/* ${expr.kind} */`;
     }
+  }
+
+  private memberExpressionToPython(expr: Extract<Expression, { kind: "member" }>, context: string): string {
+    const properties: string[] = [];
+    let object: Expression = expr;
+    while (object.kind === "member") {
+      properties.unshift(object.property);
+      object = object.object;
+    }
+    if (object.kind === "variable") {
+      const path = [...object.path, ...properties];
+      return `context.get("${path[0]}", {})${path.slice(1).map(property => `.get("${property}")`).join("")}`;
+    }
+    return `${this.expressionToPython(object, context)}${properties.map(property => `.get("${property}")`).join("")}`;
   }
 
   private tsTypeToPython(type: any): string {
@@ -548,7 +609,8 @@ export class TypeScriptGenerator {
     this.emit('}');
     this.emit('');
 
-    this.generatePipelineSteps(workflow.pipeline);
+    this.generateGateMethods(workflow.gates);
+    this.generatePipelineSteps(workflow.pipeline, workflow.gates);
     this.emit('');
 
     this.generateVerification(workflow.verification);
@@ -561,12 +623,12 @@ export class TypeScriptGenerator {
     this.emit('');
   }
 
-  private generatePipelineSteps(pipeline: PipelineBlock): void {
+  private generatePipelineSteps(pipeline: PipelineBlock, gates: GateDeclaration[]): void {
     if (pipeline.kind !== "sequential") return;
 
     this.emit('async execute(inputData: Record<string, any>): Promise<Record<string, any>> {');
     this.indent++;
-    this.emit('const context: Record<string, any> = { ...inputData };');
+    this.emit('const context: Record<string, any> = { input: inputData, ...inputData };');
     this.emit('');
 
     for (const step of pipeline.steps) {
@@ -586,12 +648,19 @@ export class TypeScriptGenerator {
       this.emit(`const ${s.name}Args = {`);
       this.indent++;
       for (const [key, expr] of Object.entries(s.arguments)) {
-        this.emit(`${key}: ${this.expressionToTS(expr, "context")},`);
+        this.emit(`${JSON.stringify(key)}: ${this.expressionToTS(expr, "context")},`);
       }
       this.indent--;
       this.emit('};');
 
-      this.emit(`const ${s.name}Result = await this.runAgent("${s.agent}", ${s.name}Args);`);
+      const gate = gates.find(candidate => candidate.name === s.agent);
+      if (gate) {
+        const value = s.arguments["$0"] ?? s.arguments["input"] ?? s.arguments["value"];
+        const gateInput = value ? this.expressionToTS(value, "context") : `${s.name}Args`;
+        this.emit(`const ${s.name}Result = this._gate_${gate.name}(context, ${gateInput});`);
+      } else {
+        this.emit(`const ${s.name}Result = await this.runAgent("${s.agent}", ${s.name}Args);`);
+      }
       this.emit(`context["${s.name}"] = ${s.name}Result;`);
       this.emit('');
 
@@ -602,6 +671,25 @@ export class TypeScriptGenerator {
     this.emit('return context;');
     this.indent--;
     this.emit('}');
+  }
+
+  private generateGateMethods(gates: GateDeclaration[]): void {
+    for (const gate of gates) {
+      this.emit(`private _gate_${gate.name}(context: Record<string, any>, value: any): any {`);
+      this.indent++;
+      this.emit(`if (!(${this.expressionToTS(gate.accepts, "context")})) throw new Error("Gate ${gate.name} rejected: acceptance condition was false");`);
+      for (const evidence of gate.requiresEvidence) {
+        const expression = this.expressionToTS(evidence, "context");
+        this.emit(`if (${expression} === undefined || ${expression} === null) throw new Error("Gate ${gate.name} rejected: required evidence is missing");`);
+      }
+      if (gate.rejectsIf) {
+        this.emit(`if (${this.expressionToTS(gate.rejectsIf, "context")}) throw new Error("Gate ${gate.name} rejected by rejection condition");`);
+      }
+      this.emit('return value;');
+      this.indent--;
+      this.emit('}');
+      this.emit('');
+    }
   }
 
   private generateVerification(verification: VerificationBlock): void {
@@ -632,13 +720,25 @@ export class TypeScriptGenerator {
         if (expr.type === "string") return `"${expr.value}"`;
         if (expr.type === "duration") return `${this.parseDurationMs(expr.value as string)}`;
         if (expr.type === "currency") return `${this.parseCurrencyCents(expr.value as string)}`;
+        if (expr.type === "json" && Array.isArray(expr.value)) {
+          return `[${(expr.value as Expression[]).map(value =>
+            value.kind === "variable" && value.path.length === 1
+              ? JSON.stringify(value.name)
+              : this.expressionToTS(value, context)
+          ).join(", ")}]`;
+        }
         return String(expr.value);
       case "variable":
         if (expr.path.length === 1) {
           return `context.${expr.name}`;
         }
         return `context.${expr.path.join('.')}`;
+      case "member":
+        return `${this.expressionToTS(expr.object, context)}?.${expr.property}`;
       case "binary":
+        if (expr.operator === "in") {
+          return `${this.expressionToTS(expr.right, context)}.includes(${this.expressionToTS(expr.left, context)})`;
+        }
         return `(${this.expressionToTS(expr.left, context)} ${expr.operator} ${this.expressionToTS(expr.right, context)})`;
       case "call":
         return `${this.expressionToTS(expr.callee, context)}(${expr.arguments.map(a => this.expressionToTS(a, context)).join(', ')})`;

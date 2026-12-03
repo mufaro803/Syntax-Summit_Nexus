@@ -77,6 +77,32 @@ describe("Parser", () => {
             expect(workflow.agents[0].name).toBe("MyAgent");
         });
 
+        describe("Gates", () => {
+            it("parses acceptance, evidence, rejection, and escalation policies", () => {
+                const code = `
+                    workflow "Guarded" version "1.0.0" {
+                        gate classification {
+                            accepts: input.category in [billing, technical]
+                            requires_evidence: [input.ticket.subject]
+                            rejects_if: input.ticket.blocked
+                            on_failure: human_review
+                        }
+                        pipeline {
+                            step checked = classification(input.payload)
+                        }
+                        verify { terminates_within: 30s }
+                    }
+                `;
+                const { ast, errors } = parse(code);
+                expect(errors).toHaveLength(0);
+                const workflow = ast?.declarations[0] as any;
+                expect(workflow.gates).toHaveLength(1);
+                expect(workflow.gates[0].name).toBe("classification");
+                expect(workflow.gates[0].requiresEvidence).toHaveLength(1);
+                expect(workflow.pipeline.steps[0].arguments["$0"].kind).toBe("member");
+            });
+        });
+
         it("parses agent with minimal fields", () => {
             const code = `
                 workflow "Test" version "1.0.0" {
