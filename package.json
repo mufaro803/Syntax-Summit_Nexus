@@ -1,0 +1,55 @@
+{
+  "name": "nexus-dsl",
+  "version": "1.0.0",
+  "description": "Declarative AI Agent Workflow Language with Formal Verification",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "nexus": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx watch src/cli.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint src --ext .ts",
+    "format": "prettier --write src",
+    "lsp": "tsx src/lsp/server.ts",
+    "repl": "tsx src/repl.ts"
+  },
+  "keywords": [
+    "dsl",
+    "ai",
+    "agents",
+    "workflow",
+    "verification",
+    "compiler"
+  ],
+  "author": "Syntax Summit Participant",
+  "license": "MIT",
+  "dependencies": {
+    "vscode-languageserver": "^9.0.1",
+    "vscode-languageserver-textdocument": "^1.0.11",
+    "chevrotain": "^11.0.3",
+    "yaml": "^2.5.1",
+    "chalk": "^5.3.0",
+    "commander": "^12.0.0",
+    "ora": "^8.0.1",
+    "boxen": "^7.1.1",
+    "gradient-string": "^2.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/gradient-string": "^1.1.5",
+    "typescript": "^5.5.4",
+    "tsx": "^4.19.0",
+    "vitest": "^2.0.5",
+    "eslint": "^9.9.0",
+    "prettier": "^3.3.3",
+    "@typescript-eslint/eslint-plugin": "^8.0.0",
+    "@typescript-eslint/parser": "^8.0.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

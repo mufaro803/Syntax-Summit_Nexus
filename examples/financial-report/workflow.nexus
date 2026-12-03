@@ -1,0 +1,587 @@
+// Financial Report Generation Workflow
+// Real-world example: SOX-compliant quarterly financial report generation
+
+workflow "Financial Report Generation" version "3.1.0" {
+
+    description: "Automated quarterly financial report with data extraction, calculation, validation, and formatting"
+    author: "Finance Engineering"
+    tags: ["finance", "reporting", "sox", "compliance", "quarterly", "audit"]
+
+    // Type Definitions
+    type ReportRequest {
+        period: ReportingPeriod
+        entity: Entity
+        report_type: ReportType
+        include_comparatives: bool
+        currency: Currency
+    }
+
+    type ReportingPeriod {
+        year: int
+        quarter: Quarter
+        start_date: string
+        end_date: string
+    }
+
+    type Entity {
+        id: string
+        name: string
+        legal_name: string
+        jurisdiction: string
+        functional_currency: Currency
+    }
+
+    type ReportData {
+        trial_balance: TrialBalance
+        transactions: [Transaction]
+        adjustments: [Adjustment]
+        metadata: DataMetadata
+    }
+
+    type TrialBalance {
+        accounts: [AccountBalance]
+        total_debits: currency
+        total_credits: currency
+        balanced: bool
+    }
+
+    type AccountBalance {
+        account_code: string
+        account_name: string
+        account_type: AccountType
+        debit_balance: currency
+        credit_balance: currency
+        net_balance: currency
+    }
+
+    type Transaction {
+        id: string
+        date: string
+        account_code: string
+        description: string
+        debit: currency
+        credit: currency
+        reference: string
+        posted_by: string
+    }
+
+    type Adjustment {
+        id: string
+        type: AdjustmentType
+        account_code: string
+        amount: currency
+        description: string
+        approved_by: string
+        approved_at: string
+    }
+
+    type FinancialStatements {
+        balance_sheet: BalanceSheet
+        income_statement: IncomeStatement
+        cash_flow: CashFlowStatement
+        equity_statement: EquityStatement
+        notes: [Note]
+    }
+
+    type BalanceSheet {
+        assets: Section
+        liabilities: Section
+        equity: Section
+        total_assets: currency
+        total_liabilities_equity: currency
+        balanced: bool
+    }
+
+    type IncomeStatement {
+        revenue: Section
+        cogs: Section
+        gross_profit: currency
+        operating_expenses: Section
+        operating_income: currency
+        other_income_expense: Section
+        net_income: currency
+        eps: float?
+    }
+
+    type CashFlowStatement {
+        operating: Section
+        investing: Section
+        financing: Section
+        net_change: currency
+        beginning_cash: currency
+        ending_cash: currency
+    }
+
+    type EquityStatement {
+        beginning_equity: currency
+        net_income: currency
+        dividends: currency
+        other_changes: Section
+        ending_equity: currency
+    }
+
+    type Section {
+        line_items: [LineItem]
+        subtotal: currency
+    }
+
+    type LineItem {
+        code: string
+        name: string
+        amount: currency
+        comparative_amount: currency?
+        variance: currency?
+        variance_pct: float?
+    }
+
+    type Note {
+        number: int
+        title: string
+        content: string
+        references: [string]
+    }
+
+    type DataMetadata {
+        source_systems: [string]
+        extraction_timestamp: string
+        record_count: int
+        checksum: string
+        extracted_by: string
+    }
+
+    type ValidationResult {
+        valid: bool
+        errors: [ValidationError]
+        warnings: [ValidationWarning]
+        controls_tested: [ControlTest]
+    }
+
+    type ValidationError {
+        code: string
+        severity: ErrorSeverity
+        message: string
+        account_code: string?
+        amount: currency?
+    }
+
+    type ValidationWarning {
+        code: string
+        message: string
+        account_code: string?
+    }
+
+    type ControlTest {
+        control_id: string
+        description: string
+        passed: bool
+        evidence: string
+        tested_by: string
+        tested_at: string
+    }
+
+    type FormattedReport {
+        pdf: string // base64
+        excel: string // base64
+        html: string
+        xbrl: string?
+    }
+
+    enum Quarter { q1, q2, q3, q4 }
+    enum ReportType { quarterly, annual, interim, management }
+    enum Currency { USD, EUR, GBP, JPY, CAD, AUD }
+    enum AccountType { asset, liability, equity, revenue, expense }
+    enum AdjustmentType { accrual, deferral, revaluation, reclassification, correction }
+    enum ErrorSeverity { critical, high, medium, low }
+
+    // Agent Definitions
+    agent DataExtractor {
+        model: "gpt-4o"
+        temperature: 0.0
+        system: """
+        You are a financial data extractor. Extract and consolidate data from:
+        1. ERP systems (SAP, Oracle, NetSuite)
+        2. Sub-ledgers (AP, AR, Fixed Assets, Payroll)
+        3. Bank statements
+        4. External systems
+
+        Ensure:
+        - Complete trial balance
+        - All transactions for period
+        - Adjusting entries identified
+        - Data integrity checksums
+        - Source system traceability
+
+        Return JSON: {trial_balance, transactions, adjustments, metadata}
+        """
+        tools: [erp_query, subledger_query, bank_api, file_read, checksum_calculate]
+        requires: [period, entity]
+        ensures: [trial_balance.balanced == true, metadata.checksum]
+        memory:
+            type: "none"
+        timeout: 120s
+    }
+
+    agent Calculator {
+        model: "gpt-4o"
+        temperature: 0.0
+        system: """
+        You are a financial calculator. Compute financial statements from trial balance:
+        1. Apply mapping rules (account code -> statement line)
+        2. Calculate all subtotals and totals
+        3. Compute comparative figures
+        4. Calculate variances (absolute and percentage)
+        5. Generate cash flow (indirect method)
+        6. Compute EPS if applicable
+        7. Ensure balancing: Assets = Liabilities + Equity
+
+        GAAP/IFRS compliant calculations only.
+        Return JSON: {balance_sheet, income_statement, cash_flow, equity_statement, notes}
+        """
+        tools: [mapping_engine, calculation_engine, fx_converter, eps_calculator]
+        requires: [report_data, mapping_rules, comparative_data]
+        ensures: [balance_sheet.balanced == true, cash_flow.net_change == (cash_flow.ending_cash - cash_flow.beginning_cash)]
+        memory:
+            type: "none"
+        timeout: 60s
+    }
+
+    agent Validator {
+        model: "gpt-4o"
+        temperature: 0.1
+        system: """
+        You are a financial validator. Perform SOX-compliant validation:
+        1. Balance sheet balances (Assets = L + E)
+        2. Income statement flows to equity
+        3. Cash flow reconciles
+        4. Comparative consistency
+        5. Material variance analysis (>5% or >$100k)
+        6. Control testing (segregation of duties, approval chains)
+        7. Disclosure completeness
+        8. Rounding consistency
+
+        Return JSON: {valid, errors, warnings, controls_tested}
+        """
+        tools: [balance_check, flow_check, variance_analyzer, control_tester, disclosure_checker, rounding_checker]
+        requires: [financial_statements, comparative_data, control_matrix]
+        ensures: [valid, controls_tested]
+        memory:
+            type: "none"
+        timeout: 90s
+    }
+
+    agent Formatter {
+        model: "gpt-4o"
+        temperature: 0.2
+        system: """
+        You are a financial report formatter. Generate publication-ready outputs:
+        1. PDF with professional formatting
+        2. Excel with formulas intact
+        3. HTML for web publishing
+        4. XBRL for regulatory filing (if required)
+
+        Apply:
+        - Company branding
+        - Proper number formatting (thousands, decimals)
+        - Cross-references and page numbers
+        - Table of contents
+        - Statement of responsibility
+        - Auditor reference (if applicable)
+
+        Return JSON: {pdf, excel, html, xbrl} as base64
+        """
+        tools: [pdf_generator, excel_generator, html_generator, xbrl_generator, brand_assets]
+        requires: [validated_statements, formatting_config, branding]
+        ensures: [pdf, excel, html]
+        memory:
+            type: "none"
+        timeout: 60s
+    }
+
+    agent Approver {
+        model: "gpt-4o"
+        temperature: 0.1
+        system: """
+        You manage the approval workflow for financial reports.
+        Route to appropriate approvers based on:
+        - Entity (subsidiary vs parent)
+        - Report type
+        - Materiality thresholds
+        - Regulatory requirements
+
+        Track: approval status, comments, signatures, timestamps.
+        """
+        tools: [approval_router, docusign, audit_trail, notification]
+        requires: [formatted_report, approval_matrix]
+        ensures: [approvals_complete, audit_trail_complete]
+        timeout: 300s // 5 min for human approval
+    }
+
+    // Tool Definitions
+    tool erp_query {
+        type: "http"
+        schema: { type: "object", properties: { entity: { type: "string" }, period: { type: "object" }, report: { type: "string" } }, required: ["entity", "period"] }
+        description: "Query ERP for trial balance and transactions"
+        endpoint: "https://erp.example.com/api/reports"
+        method: "POST"
+        auth: { type: "bearer", token: "{{ERP_API_TOKEN}}" }
+    }
+
+    tool subledger_query {
+        type: "http"
+        schema: { type: "object", properties: { subledger: { type: "string" }, entity: { type: "string" }, period: { type: "object" } }, required: ["subledger", "entity", "period"] }
+        description: "Query sub-ledger system"
+        endpoint: "https://subledger.example.com/api/query"
+        method: "POST"
+        auth: { type: "bearer", token: "{{SUBLEDGER_API_TOKEN}}" }
+    }
+
+    tool bank_api {
+        type: "http"
+        schema: { type: "object", properties: { account: { type: "string" }, start_date: { type: "string" }, end_date: { type: "string" } }, required: ["account", "start_date", "end_date"] }
+        description: "Fetch bank statements"
+        endpoint: "https://api.bank.example.com/statements"
+        method: "GET"
+        auth: { type: "oauth", token: "{{BANK_OAUTH_TOKEN}}" }
+    }
+
+    tool checksum_calculate {
+        type: "builtin"
+        schema: { type: "object", properties: { data: { type: "string" }, algorithm: { type: "string", default: "sha256" } }, required: ["data"] }
+        description: "Calculate data checksum for integrity"
+        implementation: "checksum_calculate"
+    }
+
+    tool mapping_engine {
+        type: "builtin"
+        schema: { type: "object", properties: { trial_balance: { type: "object" }, mapping_rules: { type: "object" } }, required: ["trial_balance", "mapping_rules"] }
+        description: "Map accounts to financial statement lines"
+        implementation: "mapping_engine"
+    }
+
+    tool calculation_engine {
+        type: "builtin"
+        schema: { type: "object", properties: { mapped_data: { type: "object" }, rules: { type: "object" } }, required: ["mapped_data"] }
+        description: "Perform financial calculations"
+        implementation: "calculation_engine"
+    }
+
+    tool fx_converter {
+        type: "builtin"
+        schema: { type: "object", properties: { amounts: { type: "object" }, from_currency: { type: "string" }, to_currency: { type: "string" }, rate_date: { type: "string" } }, required: ["amounts", "from_currency", "to_currency"] }
+        description: "Convert currencies using historical rates"
+        implementation: "fx_converter"
+    }
+
+    tool eps_calculator {
+        type: "builtin"
+        schema: { type: "object", properties: { net_income: { type: "number" }, shares_outstanding: { type: "number" }, preferred_dividends: { type: "number" } }, required: ["net_income", "shares_outstanding"] }
+        description: "Calculate earnings per share"
+        implementation: "eps_calculator"
+    }
+
+    tool balance_check {
+        type: "builtin"
+        schema: { type: "object", properties: { balance_sheet: { type: "object" }, tolerance: { type: "number", default: 0.01 } }, required: ["balance_sheet"] }
+        description: "Verify balance sheet balances"
+        implementation: "balance_check"
+    }
+
+    tool flow_check {
+        type: "builtin"
+        schema: { type: "object", properties: { income_statement: { type: "object" }, equity_statement: { type: "object" } }, required: ["income_statement", "equity_statement"] }
+        description: "Verify income flows to equity"
+        implementation: "flow_check"
+    }
+
+    tool variance_analyzer {
+        type: "builtin"
+        schema: { type: "object", properties: { current: { type: "object" }, comparative: { type: "object" }, materiality_threshold: { type: "number" } }, required: ["current", "comparative"] }
+        description: "Analyze material variances"
+        implementation: "variance_analyzer"
+    }
+
+    tool control_tester {
+        type: "builtin"
+        schema: { type: "object", properties: { control_matrix: { type: "object" }, evidence: { type: "object" } }, required: ["control_matrix", "evidence"] }
+        description: "Test SOX controls"
+        implementation: "control_tester"
+    }
+
+    tool disclosure_checker {
+        type: "builtin"
+        schema: { type: "object", properties: { notes: { type: "array" }, checklist: { type: "array" } }, required: ["notes", "checklist"] }
+        description: "Verify disclosure completeness"
+        implementation: "disclosure_checker"
+    }
+
+    tool rounding_checker {
+        type: "builtin"
+        schema: { type: "object", properties: { statements: { type: "object" }, precision: { type: "number" } }, required: ["statements"] }
+        description: "Check rounding consistency"
+        implementation: "rounding_checker"
+    }
+
+    tool pdf_generator {
+        type: "builtin"
+        schema: { type: "object", properties: { statements: { type: "object" }, config: { type: "object" }, branding: { type: "object" } }, required: ["statements", "config"] }
+        description: "Generate PDF report"
+        implementation: "pdf_generator"
+    }
+
+    tool excel_generator {
+        type: "builtin"
+        schema: { type: "object", properties: { statements: { type: "object" }, config: { type: "object" } }, required: ["statements", "config"] }
+        description: "Generate Excel workbook"
+        implementation: "excel_generator"
+    }
+
+    tool html_generator {
+        type: "builtin"
+        schema: { type: "object", properties: { statements: { type: "object" }, template: { type: "string" } }, required: ["statements"] }
+        description: "Generate HTML report"
+        implementation: "html_generator"
+    }
+
+    tool xbrl_generator {
+        type: "builtin"
+        schema: { type: "object", properties: { statements: { type: "object" }, taxonomy: { type: "string" } }, required: ["statements"] }
+        description: "Generate XBRL filing"
+        implementation: "xbrl_generator"
+    }
+
+    tool brand_assets {
+        type: "builtin"
+        schema: { type: "object", properties: { company: { type: "string" } }, required: ["company"] }
+        description: "Get company branding assets"
+        implementation: "brand_assets"
+    }
+
+    tool approval_router {
+        type: "builtin"
+        schema: { type: "object", properties: { report: { type: "object" }, matrix: { type: "object" } }, required: ["report", "matrix"] }
+        description: "Determine approval chain"
+        implementation: "approval_router"
+    }
+
+    tool docusign {
+        type: "http"
+        schema: { type: "object", properties: { document: { type: "string" }, recipients: { type: "array" }, tabs: { type: "array" } }, required: ["document", "recipients"] }
+        description: "Send for DocuSign signature"
+        endpoint: "https://demo.docusign.net/restapi/v2.1/accounts/{{ACCOUNT_ID}}/envelopes"
+        method: "POST"
+        auth: { type: "bearer", token: "{{DOCUSIGN_TOKEN}}" }
+    }
+
+    tool audit_trail {
+        type: "builtin"
+        schema: { type: "object", properties: { event: { type: "string" }, user: { type: "string" }, details: { type: "object" } }, required: ["event", "user"] }
+        description: "Record audit trail entry"
+        implementation: "audit_trail"
+    }
+
+    tool notification {
+        type: "builtin"
+        schema: { type: "object", properties: { recipients: { type: "array" }, template: { type: "string" }, data: { type: "object" } }, required: ["recipients", "template"] }
+        description: "Send notification"
+        implementation: "notification"
+    }
+
+    // Workflow Pipeline
+    pipeline {
+        // Step 1: Extract data from all source systems
+        step extract = DataExtractor(
+            period: input.request.period,
+            entity: input.request.entity
+        )
+
+        // Step 2: Calculate financial statements
+        step calculate = Calculator(
+            report_data: extract,
+            mapping_rules: input.mapping_rules,
+            comparative_data: input.comparative_data
+        )
+
+        // Step 3: Validate (SOX compliance)
+        step validate = Validator(
+            financial_statements: calculate,
+            comparative_data: input.comparative_data,
+            control_matrix: input.control_matrix
+        )
+
+        // Step 4: Handle validation failures
+        branch on validate.valid {
+            when false -> {
+                step remediate = RemediationHandler(
+                    errors: validate.errors,
+                    warnings: validate.warnings,
+                    data: extract,
+                    statements: calculate
+                )
+                // Re-validate after remediation
+                step revalidate = Validator(
+                    financial_statements: remediate.corrected_statements,
+                    comparative_data: input.comparative_data,
+                    control_matrix: input.control_matrix
+                )
+                step format = Formatter(
+                    validated_statements: revalidate.valid ? remediate.corrected_statements : calculate,
+                    formatting_config: input.formatting_config,
+                    branding: input.branding
+                )
+            }
+            when true -> {
+                step format = Formatter(
+                    validated_statements: calculate,
+                    formatting_config: input.formatting_config,
+                    branding: input.branding
+                )
+            }
+        }
+
+        // Step 5: Approval workflow
+        step approve = Approver(
+            formatted_report: format,
+            approval_matrix: input.approval_matrix
+        )
+
+        // Step 6: Distribute
+        step distribute = DistributionHandler(
+            report: format,
+            approvals: approve,
+            distribution_list: input.distribution_list
+        )
+    }
+
+    // Verification
+    verify {
+        terminates_within: 600s
+        no_deadlock: true
+        all_paths_reach: distribute
+        confidence_threshold: 0.95
+        cost_budget: $5.00
+        latency_budget: 300s
+        pii_safe: true
+        no_exfiltration: true
+        sandbox_egress: ["erp.example.com", "subledger.example.com", "api.bank.example.com", "demo.docusign.net"]
+        invariant "trial_balance_balances" :
+            extract.trial_balance.balanced == true
+        invariant "balance_sheet_balances" :
+            calculate.balance_sheet.balanced == true
+        invariant "cash_flow_reconciles" :
+            calculate.cash_flow.net_change == (calculate.cash_flow.ending_cash - calculate.cash_flow.beginning_cash)
+        invariant "validation_passes_before_format" :
+            validate.valid == true or revalidate.valid == true
+        invariant "sox_controls_tested" :
+            forall c in validate.controls_tested : c.passed == true
+        invariant "audit_trail_complete" :
+            approve.audit_trail_complete == true
+    }
+
+    // Observability
+    observe {
+        on_step_start: log("Financial report {{step.name}} started for {{input.request.entity.name}} {{input.request.period.year}} Q{{input.request.period.quarter}}")
+        on_step_complete: emit(metrics.duration, metrics.records_processed, step: step.name)
+        on_workflow_complete: emit(metrics.total_duration, metrics.approved, metrics.pages_generated)
+        on_verification_failure: alert(slack "#finance-alerts", { entity: input.request.entity.name, period: input.request.period, violations: violations })
+    }
+}

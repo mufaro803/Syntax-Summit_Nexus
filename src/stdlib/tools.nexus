@@ -1,0 +1,416 @@
+// Nexus Standard Library - Built-in Tools
+// These tools are available by default in all Nexus workflows
+
+// ============================================================================
+// HTTP Request Tool
+// ============================================================================
+
+tool http_request {
+    type: "http"
+    schema: {
+        type: "object",
+        properties: {
+            url: { type: "string", format: "uri" },
+            method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] },
+            headers: { type: "object", additionalProperties: { type: "string" } },
+            body: { type: "object" },
+            timeout: { type: "integer", minimum: 1000, maximum: 300000 },
+            follow_redirects: { type: "boolean" }
+        },
+        required: ["url", "method"]
+    }
+    description: "Make HTTP requests to external APIs"
+    endpoint: "{{url}}"
+    method: "{{method}}"
+    auth:
+        type: "bearer"
+        token: "{{auth_token}}"
+}
+
+// ============================================================================
+// JSON Parse Tool
+// ============================================================================
+
+tool json_parse {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            text: { type: "string" },
+            path: { type: "string" }
+        },
+        required: ["text"]
+    }
+    description: "Parse JSON string and optionally extract a path"
+    implementation: "json_parse"
+}
+
+// ============================================================================
+// Regex Extract Tool
+// ============================================================================
+
+tool regex_extract {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            text: { type: "string" },
+            pattern: { type: "string" },
+            flags: { type: "string", pattern: "^[gimsuy]*$" },
+            group: { type: "integer", minimum: 0 }
+        },
+        required: ["text", "pattern"]
+    }
+    description: "Extract matches from text using regular expressions"
+    implementation: "regex_extract"
+}
+
+// ============================================================================
+// DateTime Now Tool
+// ============================================================================
+
+tool datetime_now {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            format: { type: "string", enum: ["iso", "unix", "rfc3339", "custom"] },
+            timezone: { type: "string" },
+            custom_format: { type: "string" }
+        }
+    }
+    description: "Get current date and time"
+    implementation: "datetime_now"
+}
+
+// ============================================================================
+// UUID Generate Tool
+// ============================================================================
+
+tool uuid_generate {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            version: { type: "integer", enum: [1, 4, 7], default: 4 },
+            format: { type: "string", enum: ["standard", "compact", "urn"], default: "standard" }
+        }
+    }
+    description: "Generate UUIDs"
+    implementation: "uuid_generate"
+}
+
+// ============================================================================
+// File Read Tool
+// ============================================================================
+
+tool file_read {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            path: { type: "string" },
+            encoding: { type: "string", enum: ["utf-8", "base64", "hex"], default: "utf-8" },
+            max_size: { type: "integer", minimum: 1, maximum: 10485760 }
+        },
+        required: ["path"]
+    }
+    description: "Read file contents from sandbox"
+    implementation: "file_read"
+}
+
+// ============================================================================
+// File Write Tool
+// ============================================================================
+
+tool file_write {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            path: { type: "string" },
+            content: { type: "string" },
+            encoding: { type: "string", enum: ["utf-8", "base64", "hex"], default: "utf-8" },
+            mode: { type: "string", enum: ["write", "append"], default: "write" }
+        },
+        required: ["path", "content"]
+    }
+    description: "Write file contents to sandbox"
+    implementation: "file_write"
+}
+
+// ============================================================================
+// JSON Schema Validate Tool
+// ============================================================================
+
+tool json_schema_validate {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            data: { type: "object" },
+            schema: { type: "object" }
+        },
+        required: ["data", "schema"]
+    }
+    description: "Validate JSON data against a JSON Schema"
+    implementation: "json_schema_validate"
+}
+
+// ============================================================================
+// Hash Compute Tool
+// ============================================================================
+
+tool hash_compute {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            data: { type: "string" },
+            algorithm: { type: "string", enum: ["md5", "sha1", "sha256", "sha512", "blake3"], default: "sha256" },
+            encoding: { type: "string", enum: ["hex", "base64", "base64url"], default: "hex" }
+        },
+        required: ["data"]
+    }
+    description: "Compute cryptographic hash of data"
+    implementation: "hash_compute"
+}
+
+// ============================================================================
+// Base64 Encode/Decode Tool
+// ============================================================================
+
+tool base64_encode {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            data: { type: "string" },
+            url_safe: { type: "boolean", default: false }
+        },
+        required: ["data"]
+    }
+    description: "Encode data as Base64"
+    implementation: "base64_encode"
+}
+
+tool base64_decode {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            data: { type: "string" },
+            url_safe: { type: "boolean", default: false }
+        },
+        required: ["data"]
+    }
+    description: "Decode Base64 data"
+    implementation: "base64_decode"
+}
+
+// ============================================================================
+// JWT Encode/Decode Tool
+// ============================================================================
+
+tool jwt_encode {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            payload: { type: "object" },
+            secret: { type: "string" },
+            algorithm: { type: "string", enum: ["HS256", "HS384", "HS512", "RS256"], default: "HS256" },
+            expires_in: { type: "string" }
+        },
+        required: ["payload", "secret"]
+    }
+    description: "Encode a JWT token"
+    implementation: "jwt_encode"
+}
+
+tool jwt_decode {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            token: { type: "string" },
+            secret: { type: "string" },
+            verify: { type: "boolean", default: true }
+        },
+        required: ["token", "secret"]
+    }
+    description: "Decode and verify a JWT token"
+    implementation: "jwt_decode"
+}
+
+// ============================================================================
+// Environment Variable Tool
+// ============================================================================
+
+tool env_get {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            name: { type: "string" },
+            default: { type: "string" }
+        },
+        required: ["name"]
+    }
+    description: "Get environment variable value"
+    implementation: "env_get"
+}
+
+// ============================================================================
+// Sleep/Delay Tool
+// ============================================================================
+
+tool sleep {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            duration: { type: "string", pattern: "^-?\\d+(\\.\\d+)?(ms|s|m|h)$" }
+        },
+        required: ["duration"]
+    }
+    description: "Pause execution for specified duration"
+    implementation: "sleep"
+}
+
+// ============================================================================
+// Random Number Tool
+// ============================================================================
+
+tool random_number {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            min: { type: "number", default: 0 },
+            max: { type: "number", default: 1 },
+            integer: { type: "boolean", default: false }
+        }
+    }
+    description: "Generate random number"
+    implementation: "random_number"
+}
+
+// ============================================================================
+// Specialist Directory Tool (for Router)
+// ============================================================================
+
+tool specialist_directory {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            category: { type: "string" },
+            urgency: { type: "string", enum: ["low", "medium", "high", "critical"] },
+            required_skills: { type: "array", items: { type: "string" } }
+        },
+        required: ["category", "urgency"]
+    }
+    description: "Look up specialist/team for routing"
+    implementation: "specialist_directory"
+}
+
+// ============================================================================
+// Escalation Check Tool (for Router)
+// ============================================================================
+
+tool escalation_check {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            category: { type: "string" },
+            urgency: { type: "string", enum: ["low", "medium", "high", "critical"] },
+            sla_breach_risk: { type: "boolean" },
+            customer_tier: { type: "string", enum: ["free", "pro", "enterprise"] }
+        },
+        required: ["category", "urgency"]
+    }
+    description: "Check if escalation is needed"
+    implementation: "escalation_check"
+}
+
+// ============================================================================
+// Knowledge Base Search Tool (for Resolver)
+// ============================================================================
+
+tool kb_search {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            query: { type: "string" },
+            category: { type: "string" },
+            max_results: { type: "integer", minimum: 1, maximum: 20, default: 5 },
+            min_score: { type: "number", minimum: 0, maximum: 1, default: 0.7 }
+        },
+        required: ["query"]
+    }
+    description: "Search knowledge base for relevant articles"
+    implementation: "kb_search"
+}
+
+// ============================================================================
+// API Caller Tool (for Resolver)
+// ============================================================================
+
+tool api_caller {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            service: { type: "string" },
+            action: { type: "string" },
+            parameters: { type: "object" }
+        },
+        required: ["service", "action"]
+    }
+    description: "Call internal APIs to perform actions"
+    implementation: "api_caller"
+}
+
+// ============================================================================
+// Ticket Update Tool (for Resolver)
+// ============================================================================
+
+tool ticket_update {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            ticket_id: { type: "string" },
+            status: { type: "string", enum: ["open", "in_progress", "resolved", "closed"] },
+            resolution: { type: "string" },
+            assignee: { type: "string" },
+            tags: { type: "array", items: { type: "string" } }
+        },
+        required: ["ticket_id", "status"]
+    }
+    description: "Update ticket status and details"
+    implementation: "ticket_update"
+}
+
+// ============================================================================
+// Customer Notify Tool (for Resolver)
+// ============================================================================
+
+tool customer_notify {
+    type: "builtin"
+    schema: {
+        type: "object",
+        properties: {
+            customer_id: { type: "string" },
+            channel: { type: "string", enum: ["email", "sms", "push", "in_app"] },
+            template: { type: "string" },
+            data: { type: "object" }
+        },
+        required: ["customer_id", "channel", "template"]
+    }
+    description: "Send notification to customer"
+    implementation: "customer_notify"
+}

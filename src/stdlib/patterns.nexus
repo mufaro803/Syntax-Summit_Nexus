@@ -1,0 +1,318 @@
+// Nexus Standard Library - Common Patterns
+// Reusable workflow patterns for common use cases
+
+// ============================================================================
+// Map-Reduce Pattern
+// ============================================================================
+
+pattern map_reduce {
+    parameters: [
+        { name: "items", type: "array" },
+        { name: "mapper", type: "agent" },
+        { name: "reducer", type: "agent" },
+        { name: "max_parallel", type: "int", optional: true }
+    ]
+    pipeline {
+        // Map phase - process items in parallel
+        parallel max {{max_parallel ?? 10}} {
+            step map_item = {{mapper}}(item: item) for item in items
+        }
+
+        // Reduce phase - combine results
+        step reduce = {{reducer}}(results: map_item_results)
+    }
+}
+
+// ============================================================================
+// Retry with Exponential Backoff
+// ============================================================================
+
+pattern retry_with_backoff {
+    parameters: [
+        { name: "agent", type: "agent" },
+        { name: "args", type: "object" },
+        { name: "max_attempts", type: "int", optional: true },
+        { name: "base_delay", type: "duration", optional: true },
+        { name: "max_delay", type: "duration", optional: true },
+        { name: "retry_on", type: "array", optional: true }
+    ]
+    pipeline {
+        step attempt_1 = {{agent}}({{args}})
+
+        loop max {{max_attempts ?? 3}} while attempt_1.status == "failed" {
+            step wait = sleep(duration: "{{base_delay ?? 1s}} * 2 ^ (attempt - 1)")
+            step retry = {{agent}}({{args}})
+        }
+    }
+}
+
+// ============================================================================
+// Circuit Breaker Pattern
+// ============================================================================
+
+pattern circuit_breaker {
+    parameters: [
+        { name: "agent", type: "agent" },
+        { name: "args", type: "object" },
+        { name: "failure_threshold", type: "int", optional: true },
+        { name: "timeout", type: "duration", optional: true },
+        { name: "fallback", type: "agent", optional: true }
+    ]
+    pipeline {
+        // Check circuit state
+        step check_circuit = Extractor(
+            text: circuit_state,
+            schema: { state: "string", failures: "int", last_failure: "datetime" }
+        )
+
+        branch on check_circuit.extracted_data.state {
+            when "closed" -> step execute = {{agent}}({{args}})
+            when "open" -> {
+                step check_timeout = datetime_now()
+                branch on check_timeout.now > circuit_state.open_until {
+                    when true -> {
+                        step half_open = {{agent}}({{args}})
+                        branch on half_open.status {
+                            when "success" -> step close_circuit = CircuitManager(action: "close")
+                            when "failed" -> step open_circuit = CircuitManager(action: "open")
+                        }
+                    }
+                    when false -> {
+                        step fallback = {{fallback ?? NullAgent}}({{args}})
+                    }
+                }
+            }
+            when "half_open" -> step test = {{agent}}({{args}})
+        }
+    }
+}
+
+// ============================================================================
+// Human Approval Pattern
+// ============================================================================
+
+pattern human_approval {
+    parameters: [
+        { name: "prompt", type: "string" },
+        { name: "options", type: "array" },
+        { name: "timeout", type: "duration", optional: true },
+        { name: "fallback", type: "agent", optional: true },
+        { name: "required_approvers", type: "int", optional: true }
+    ]
+    pipeline {
+        human approval {
+            prompt: "{{prompt}}"
+            options: {{options}}
+            timeout: {{timeout ?? 24h}}
+            fallback: {{fallback}}
+        }
+
+        branch on approval.result {
+            when "approved" -> step proceed = NullAgent()
+            when "rejected" -> step abort = NullAgent()
+            when "timeout" -> step fallback = {{fallback ?? NullAgent}}()
+        }
+    }
+}
+
+// ============================================================================
+// Fan-Out Fan-In Pattern
+// ============================================================================
+
+pattern fan_out_fan_in {
+    parameters: [
+        { name: "splitter", type: "agent" },
+        { name: "workers", type: "array" },
+        { name: "aggregator", type: "agent" },
+        { name: "input", type: "object" }
+    ]
+    pipeline {
+        // Split input into chunks
+        step split = {{splitter}}(input: {{input}})
+
+        // Process chunks in parallel
+        parallel {
+            step worker_{{i}} = {{workers[i]}}(chunk: split.chunks[{{i}}]) for i in range(workers.length)
+        }
+
+        // Aggregate results
+        step aggregate = {{aggregator}}(results: [worker_0, worker_1, ...])
+    }
+}
+
+// ============================================================================
+// Sequential with Checkpoints
+// ============================================================================
+
+pattern sequential_checkpointed {
+    parameters: [
+        { name: "steps", type: "array" },
+        { name: "checkpoint_interval", type: "int", optional: true },
+        { name: "on_failure", type: "agent", optional: true }
+    ]
+    pipeline {
+        loop max {{steps.length}} while true {
+            step execute = {{steps[current_index]}}(context: accumulated)
+
+            step checkpoint = CheckpointSaver(
+                state: accumulated,
+                step: current_index
+            )
+
+            branch on execute.status {
+                when "success" -> {
+                    step update = StateUpdater(state: accumulated, update: execute.result)
+                    branch on current_index == steps.length - 1 {
+                        when true -> step complete = NullAgent()
+                        when false -> step continue = NullAgent()
+                    }
+                }
+                when "failed" -> step recover = {{on_failure ?? RollbackAgent}}(checkpoint: checkpoint.state)
+            }
+        }
+    }
+}
+
+// ============================================================================
+// A/B Testing Pattern
+// ============================================================================
+
+pattern ab_test {
+    parameters: [
+        { name: "variant_a", type: "agent" },
+        { name: "variant_b", type: "agent" },
+        { name: "traffic_split", type: "float", optional: true },
+        { name: "metric", type: "string" },
+        { name: "min_samples", type: "int", optional: true }
+    ]
+    pipeline {
+        step assign = ABAssigner(split: {{traffic_split ?? 0.5}})
+
+        branch on assign.variant {
+            when "A" -> step run_a = {{variant_a}}(input: input)
+            when "B" -> step run_b = {{variant_b}}(input: input)
+        }
+
+        step collect = MetricsCollector(
+            variant: assign.variant,
+            result: run_a ?? run_b,
+            metric: "{{metric}}"
+        )
+
+        loop max {{min_samples ?? 100}} while collect.samples < {{min_samples ?? 100}} {
+            step continue = ABTestRunner()
+        }
+
+        step analyze = ABAnalyzer(data: collect.data)
+    }
+}
+
+// ============================================================================
+// Saga Pattern (Distributed Transaction)
+// ============================================================================
+
+pattern saga {
+    parameters: [
+        { name: "steps", type: "array" },
+        { name: "compensations", type: "array" }
+    ]
+    pipeline {
+        step execute_saga = SagaExecutor(steps: {{steps}}, compensations: {{compensations}})
+    }
+}
+
+// ============================================================================
+// Event Sourcing Pattern
+// ============================================================================
+
+pattern event_sourcing {
+    parameters: [
+        { name: "command_handler", type: "agent" },
+        { name: "event_store", type: "tool" },
+        { name: "projectors", type: "array" }
+    ]
+    pipeline {
+        step handle = {{command_handler}}(command: input)
+
+        step store = {{event_store}}(events: handle.events)
+
+        parallel {
+            step project_{{i}} = {{projectors[i]}}(event: handle.events) for i in range(projectors.length)
+        }
+    }
+}
+
+// ============================================================================
+// CQRS Pattern
+// ============================================================================
+
+pattern cqrs {
+    parameters: [
+        { name: "command_side", type: "agent" },
+        { name: "query_side", type: "agent" },
+        { name: "event_bus", type: "tool" }
+    ]
+    pipeline {
+        branch on input.type {
+            when "command" -> {
+                step execute = {{command_side}}(command: input)
+                step publish = {{event_bus}}(event: execute.event)
+            }
+            when "query" -> step execute = {{query_side}}(query: input)
+        }
+    }
+}
+
+// ============================================================================
+// Rate Limiter Pattern
+// ============================================================================
+
+pattern rate_limiter {
+    parameters: [
+        { name: "agent", type: "agent" },
+        { name: "args", type: "object" },
+        { name: "max_requests", type: "int" },
+        { name: "window", type: "duration" },
+        { name: "key", type: "string" }
+    ]
+    pipeline {
+        step check_rate = RateLimiterCheck(
+            key: "{{key}}",
+            max_requests: {{max_requests}},
+            window: "{{window}}"
+        )
+
+        branch on check_rate.allowed {
+            when true -> {
+                step execute = {{agent}}({{args}})
+                step record = RateLimiterRecord(key: "{{key}}")
+            }
+            when false -> step rate_limited = RateLimitedResponse()
+        }
+    }
+}
+
+// ============================================================================
+// Cache Pattern
+// ============================================================================
+
+pattern cache {
+    parameters: [
+        { name: "agent", type: "agent" },
+        { name: "args", type: "object" },
+        { name: "cache_key", type: "string" },
+        { name: "ttl", type: "duration", optional: true },
+        { name: "cache_tool", type: "tool" }
+    ]
+    pipeline {
+        step check_cache = {{cache_tool}}(key: "{{cache_key}}")
+
+        branch on check_cache.hit {
+            when true -> step return_cached = NullAgent(result: check_cache.value)
+            when false -> {
+                step execute = {{agent}}({{args}})
+                step store_cache = {{cache_tool}}(key: "{{cache_key}}", value: execute.result, ttl: "{{ttl ?? 1h}}")
+            }
+        }
+    }
+}

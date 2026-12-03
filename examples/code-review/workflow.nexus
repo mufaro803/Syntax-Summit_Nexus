@@ -1,0 +1,467 @@
+// Code Review Assistant Workflow
+// Real-world example: Multi-agent code review pipeline with security, performance, and style checks
+
+workflow "Code Review Assistant" version "2.0.0" {
+
+    description: "Automated code review with security, performance, style, and test analysis"
+    author: "Platform Engineering"
+    tags: ["code-review", "security", "performance", "ci-cd", "github"]
+
+    // Type Definitions
+    type PullRequest {
+        id: string
+        number: int
+        title: string
+        description: string
+        author: string
+        base_branch: string
+        head_branch: string
+        files: [FileChange]
+        repository: Repository
+        created_at: string
+        updated_at: string
+    }
+
+    type FileChange {
+        filename: string
+        status: ChangeStatus
+        additions: int
+        deletions: int
+        patch: string
+        previous_filename: string?
+    }
+
+    type Repository {
+        name: string
+        owner: string
+        language: string
+        default_branch: string
+    }
+
+    type ReviewResult {
+        security: SecurityReview
+        performance: PerformanceReview
+        style: StyleReview
+        tests: TestReview
+        summary: ReviewSummary
+        approved: bool
+        blocking_issues: [Issue]
+    }
+
+    type SecurityReview {
+        vulnerabilities: [Vulnerability]
+        secrets_detected: [Secret]
+        risk_score: float
+        passed: bool
+    }
+
+    type PerformanceReview {
+        issues: [PerformanceIssue]
+        complexity_changes: [ComplexityChange]
+        bundle_impact: BundleImpact?
+        passed: bool
+    }
+
+    type StyleReview {
+        violations: [StyleViolation]
+        consistency_score: float
+        passed: bool
+    }
+
+    type TestReview {
+        coverage_change: float
+        new_tests: [TestFile]
+        missing_tests: [string]
+        flaky_tests: [string]
+        passed: bool
+    }
+
+    type ReviewSummary {
+        overall_score: float
+        critical_count: int
+        warning_count: int
+        suggestion_count: int
+        estimated_review_time: duration
+    }
+
+    type Issue {
+        severity: IssueSeverity
+        category: IssueCategory
+        file: string
+        line: int?
+        message: string
+        suggestion: string?
+        rule_id: string?
+    }
+
+    enum ChangeStatus {
+        added
+        modified
+        removed
+        renamed
+    }
+
+    enum IssueSeverity {
+        critical
+        high
+        medium
+        low
+        info
+    }
+
+    enum IssueCategory {
+        security
+        performance
+        style
+        testing
+        architecture
+        documentation
+    }
+
+    // Agent Definitions
+    agent SecurityAnalyzer {
+        model: "gpt-4o"
+        temperature: 0.1
+        system: """
+        You are a security code reviewer. Analyze the code changes for:
+        1. OWASP Top 10 vulnerabilities
+        2. Secrets/credentials in code
+        3. Injection vulnerabilities (SQL, XSS, command, etc.)
+        4. Authentication/authorization issues
+        5. Cryptographic weaknesses
+        6. Insecure dependencies
+        7. Path traversal
+        8. XXE, SSRF, deserialization issues
+
+        Return JSON: {vulnerabilities, secrets_detected, risk_score, passed}
+        Each vulnerability: {type, severity, file, line, description, cwe, fix_suggestion}
+        """
+        tools: [semgrep_scan, dependency_check, secret_scan, cve_lookup]
+        requires: [files, repository]
+        ensures: [vulnerabilities, risk_score]
+        memory:
+            type: "none"
+        timeout: 60s
+    }
+
+    agent PerformanceAnalyzer {
+        model: "gpt-4o"
+        temperature: 0.2
+        system: """
+        You are a performance code reviewer. Analyze for:
+        1. Algorithmic complexity regressions (O(n) -> O(n²))
+        2. N+1 query problems
+        3. Memory leaks (unclosed resources, cache growth)
+        4. Bundle size increases
+        5. Unnecessary re-renders (React), blocking operations
+        6. Database index missing
+        7. Inefficient loops, recursive calls without memoization
+        8. Large payloads, missing pagination
+
+        Return JSON: {issues, complexity_changes, bundle_impact, passed}
+        """
+        tools: [complexity_analyzer, bundle_analyzer, query_analyzer, benchmark_lookup]
+        requires: [files, repository, base_commit]
+        ensures: [issues, complexity_changes]
+        memory:
+            type: "conversation"
+            max_tokens: 3000
+        timeout: 60s
+    }
+
+    agent StyleAnalyzer {
+        model: "gpt-4o-mini"
+        temperature: 0.1
+        system: """
+        You are a code style reviewer. Check for:
+        1. Consistency with project style guide
+        2. Naming conventions
+        3. Code organization and structure
+        4. Documentation completeness
+        5. Error handling patterns
+        6. Type safety (TypeScript, Python type hints)
+        7. Dead code, unused imports
+        8. Consistent patterns (async/await, promises, callbacks)
+
+        Return JSON: {violations, consistency_score, passed}
+        """
+        tools: [eslint_run, prettier_check, type_check, dead_code_detector, doc_coverage]
+        requires: [files, repository, style_config]
+        ensures: [violations, consistency_score]
+        memory:
+            type: "none"
+        timeout: 30s
+    }
+
+    agent TestAnalyzer {
+        model: "gpt-4o"
+        temperature: 0.2
+        system: """
+        You are a test reviewer. Analyze:
+        1. Coverage changes (new code covered?)
+        2. Test quality (assertions, edge cases, isolation)
+        3. Missing tests for new functionality
+        4. Flaky test detection
+        5. Test pyramid balance (unit vs integration vs e2e)
+        6. Snapshot test appropriateness
+        7. Test naming and organization
+
+        Return JSON: {coverage_change, new_tests, missing_tests, flaky_tests, passed}
+        """
+        tools: [coverage_diff, test_quality_scorer, mutation_test, flaky_detector]
+        requires: [files, repository, base_coverage]
+        ensures: [coverage_change, missing_tests]
+        memory:
+            type: "conversation"
+            max_tokens: 3000
+        timeout: 45s
+    }
+
+    agent ReviewSynthesizer {
+        model: "gpt-4o"
+        temperature: 0.2
+        system: """
+        You synthesize multiple review analyses into a coherent review.
+        1. Prioritize issues by severity and impact
+        2. Deduplicate findings across analyzers
+        3. Generate overall score and summary
+        4. Determine if PR should be approved
+        5. Create actionable feedback for author
+
+        Return JSON: {summary, blocking_issues, approved}
+        """
+        tools: []
+        requires: [security, performance, style, tests]
+        ensures: [summary, blocking_issues, approved]
+        memory:
+            type: "none"
+        timeout: 30s
+    }
+
+    agent CommentPoster {
+        model: "gpt-4o-mini"
+        temperature: 0.3
+        system: """
+        You post review comments to the PR.
+        Create clear, constructive, actionable comments.
+        Group related issues, suggest fixes, link to docs.
+        """
+        tools: [github_comment, github_review, github_check_run]
+        requires: [pr_number, repository, review_result]
+        ensures: [comments_posted, review_submitted]
+        timeout: 30s
+    }
+
+    // Tool Definitions
+    tool semgrep_scan {
+        type: "builtin"
+        schema: { type: "object", properties: { files: { type: "array" }, config: { type: "string" } }, required: ["files"] }
+        description: "Run Semgrep security rules"
+        implementation: "semgrep_scan"
+    }
+
+    tool dependency_check {
+        type: "builtin"
+        schema: { type: "object", properties: { lockfile: { type: "string" }, ecosystem: { type: "string" } }, required: ["lockfile"] }
+        description: "Check dependencies for known vulnerabilities"
+        implementation: "dependency_check"
+    }
+
+    tool secret_scan {
+        type: "builtin"
+        schema: { type: "object", properties: { files: { type: "array" }, patterns: { type: "array" } }, required: ["files"] }
+        description: "Scan for secrets and credentials"
+        implementation: "secret_scan"
+    }
+
+    tool cve_lookup {
+        type: "builtin"
+        schema: { type: "object", properties: { package: { type: "string" }, version: { type: "string" } }, required: ["package", "version"] }
+        description: "Look up CVE details for package"
+        implementation: "cve_lookup"
+    }
+
+    tool complexity_analyzer {
+        type: "builtin"
+        schema: { type: "object", properties: { files: { type: "array" }, base_files: { type: "array" } }, required: ["files"] }
+        description: "Analyze cyclomatic and cognitive complexity changes"
+        implementation: "complexity_analyzer"
+    }
+
+    tool bundle_analyzer {
+        type: "builtin"
+        schema: { type: "object", properties: { files: { type: "array" }, config: { type: "string" } }, required: ["files"] }
+        description: "Analyze bundle size impact"
+        implementation: "bundle_analyzer"
+    }
+
+    tool query_analyzer {
+        type: "builtin"
+        schema: { type: "object", properties: { files: { type: "array" }, orm: { type: "string" } }, required: ["files"] }
+        description: "Analyze database query patterns"
+        implementation: "query_analyzer"
+    }
+
+    tool benchmark_lookup {
+        type: "builtin"
+        schema: { type: "object", properties: { pattern: { type: "string" }, language: { type: "string" } }, required: ["pattern"] }
+        description: "Look up performance benchmarks for patterns"
+        implementation: "benchmark_lookup"
+    }
+
+    tool eslint_run {
+        type: "builtin"
+        schema: { type: "object", properties: { files: { type: "array" }, config: { type: "string" } }, required: ["files"] }
+        description: "Run ESLint on files"
+        implementation: "eslint_run"
+    }
+
+    tool prettier_check {
+        type: "builtin"
+        schema: { type: "object", properties: { files: { type: "array" } }, required: ["files"] }
+        description: "Check Prettier formatting"
+        implementation: "prettier_check"
+    }
+
+    tool type_check {
+        type: "builtin"
+        schema: { type: "object", properties: { files: { type: "array" }, tsconfig: { type: "string" } }, required: ["files"] }
+        description: "Run TypeScript type checking"
+        implementation: "type_check"
+    }
+
+    tool dead_code_detector {
+        type: "builtin"
+        schema: { type: "object", properties: { files: { type: "array" }, entry_points: { type: "array" } }, required: ["files"] }
+        description: "Detect dead/unreachable code"
+        implementation: "dead_code_detector"
+    }
+
+    tool doc_coverage {
+        type: "builtin"
+        schema: { type: "object", properties: { files: { type: "array" } }, required: ["files"] }
+        description: "Check documentation coverage"
+        implementation: "doc_coverage"
+    }
+
+    tool coverage_diff {
+        type: "builtin"
+        schema: { type: "object", properties: { base_coverage: { type: "object" }, head_coverage: { type: "object" } }, required: ["base_coverage", "head_coverage"] }
+        description: "Compare coverage between base and head"
+        implementation: "coverage_diff"
+    }
+
+    tool test_quality_scorer {
+        type: "builtin"
+        schema: { type: "object", properties: { test_files: { type: "array" } }, required: ["test_files"] }
+        description: "Score test quality"
+        implementation: "test_quality_scorer"
+    }
+
+    tool mutation_test {
+        type: "builtin"
+        schema: { type: "object", properties: { files: { type: "array" }, test_command: { type: "string" } }, required: ["files"] }
+        description: "Run mutation testing"
+        implementation: "mutation_test"
+    }
+
+    tool flaky_detector {
+        type: "builtin"
+        schema: { type: "object", properties: { test_history: { type: "array" } }, required: ["test_history"] }
+        description: "Detect flaky tests from history"
+        implementation: "flaky_detector"
+    }
+
+    tool github_comment {
+        type: "http"
+        schema: { type: "object", properties: { repo: { type: "string" }, pr_number: { type: "integer" }, body: { type: "string" }, path: { type: "string" }, line: { type: "integer" } }, required: ["repo", "pr_number", "body"] }
+        description: "Post comment on PR"
+        endpoint: "https://api.github.com/repos/{{repo}}/pulls/{{pr_number}}/comments"
+        method: "POST"
+        auth: { type: "bearer", token: "{{GITHUB_TOKEN}}" }
+    }
+
+    tool github_review {
+        type: "http"
+        schema: { type: "object", properties: { repo: { type: "string" }, pr_number: { type: "integer" }, event: { type: "string", enum: ["APPROVE", "REQUEST_CHANGES", "COMMENT"] }, body: { type: "string" } }, required: ["repo", "pr_number", "event", "body"] }
+        description: "Submit PR review"
+        endpoint: "https://api.github.com/repos/{{repo}}/pulls/{{pr_number}}/reviews"
+        method: "POST"
+        auth: { type: "bearer", token: "{{GITHUB_TOKEN}}" }
+    }
+
+    tool github_check_run {
+        type: "http"
+        schema: { type: "object", properties: { repo: { type: "string" }, head_sha: { type: "string" }, name: { type: "string" }, conclusion: { type: "string" }, output: { type: "object" } }, required: ["repo", "head_sha", "name"] }
+        description: "Create check run"
+        endpoint: "https://api.github.com/repos/{{repo}}/check-runs"
+        method: "POST"
+        auth: { type: "bearer", token: "{{GITHUB_TOKEN}}" }
+    }
+
+    // Workflow Pipeline
+    pipeline {
+        // Parallel analysis by all reviewers
+        parallel {
+            step security = SecurityAnalyzer(files: input.pr.files, repository: input.pr.repository)
+            step performance = PerformanceAnalyzer(files: input.pr.files, repository: input.pr.repository, base_commit: input.base_commit)
+            step style = StyleAnalyzer(files: input.pr.files, repository: input.pr.repository, style_config: input.style_config)
+            step tests = TestAnalyzer(files: input.pr.files, repository: input.pr.repository, base_coverage: input.base_coverage)
+        }
+
+        // Synthesize results
+        step synthesize = ReviewSynthesizer(
+            security: security,
+            performance: performance,
+            style: style,
+            tests: tests
+        )
+
+        // Post comments and review
+        step post_comments = CommentPoster(
+            pr_number: input.pr.number,
+            repository: input.pr.repository.name,
+            review_result: synthesize
+        )
+
+        // Create check run for CI
+        step check_run = github_check_run(
+            repo: input.pr.repository.owner + "/" + input.pr.repository.name,
+            head_sha: input.head_sha,
+            name: "Nexus Code Review",
+            conclusion: synthesize.approved ? "success" : "failure",
+            output: {
+                title: "Code Review Complete",
+                summary: synthesize.summary.overall_score >= 0.8 ? "✅ Approved" : "❌ Changes Requested",
+                text: "Critical: {{synthesize.summary.critical_count}}, Warnings: {{synthesize.summary.warning_count}}"
+            }
+        )
+    }
+
+    // Verification
+    verify {
+        terminates_within: 180s
+        no_deadlock: true
+        all_paths_reach: check_run
+        confidence_threshold: 0.8
+        cost_budget: $1.00
+        latency_budget: 120s
+        pii_safe: true
+        no_exfiltration: true
+        sandbox_egress: ["api.github.com"]
+        invariant "security_blocks_on_critical" :
+            security.risk_score > 0.8 implies synthesize.approved == false
+        invariant "performance_regression_blocks" :
+            exists p in performance.issues where p.severity == "critical" implies synthesize.approved == false
+        invariant "coverage_does_not_drop" :
+            tests.coverage_change < -0.05 implies synthesize.blocking_issues contains "coverage_regression"
+    }
+
+    // Observability
+    observe {
+        on_step_start: log("Code review step {{step.name}} started for PR #{{input.pr.number}}")
+        on_step_complete: emit(metrics.duration, metrics.tokens, step: step.name)
+        on_workflow_complete: emit(metrics.total_duration, metrics.approved, metrics.issues_found)
+        on_verification_failure: alert(slack "#code-review-alerts", { pr: input.pr.number, violations: violations })
+    }
+}

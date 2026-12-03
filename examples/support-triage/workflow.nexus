@@ -1,0 +1,462 @@
+// Customer Support Triage Workflow
+// Real-world example: Automated ticket classification, routing, and resolution
+
+workflow "Customer Support Triage" version "1.2.0" {
+
+    // Metadata
+    description: "Automated customer support ticket triage with classification, routing, and resolution"
+    author: "Support Engineering Team"
+    tags: ["support", "automation", "ai", "customer-service"]
+
+    // Type Definitions
+    type Ticket {
+        id: string
+        subject: string
+        body: string
+        customer_id: string
+        customer_tier: CustomerTier
+        created_at: string
+        tags: [string]
+        attachments: [Attachment]
+    }
+
+    type Attachment {
+        filename: string
+        content_type: string
+        size: int
+        url: string
+    }
+
+    type Classification {
+        category: Category
+        urgency: Urgency
+        confidence: float
+        reasoning: string
+        suggested_tags: [string]
+    }
+
+    type RoutingDecision {
+        assignee: string
+        team: string
+        sla_deadline: string
+        priority: Priority
+        reasoning: string
+        escalation_required: bool
+    }
+
+    type Resolution {
+        status: ResolutionStatus
+        resolution: string
+        actions_taken: [string]
+        customer_notified: bool
+        follow_up_required: bool
+        follow_up_date: string?
+    }
+
+    enum Category {
+        billing
+        technical
+        account
+        general
+        feature_request
+        bug_report
+        security
+    }
+
+    enum Urgency {
+        low
+        medium
+        high
+        critical
+    }
+
+    enum Priority {
+        p1
+        p2
+        p3
+        p4
+    }
+
+    enum CustomerTier {
+        free
+        pro
+        enterprise
+    }
+
+    enum ResolutionStatus {
+        resolved
+        escalated
+        needs_info
+        duplicated
+        wont_fix
+    }
+
+    // Agent Definitions
+    agent Classifier {
+        model: "gpt-4o-mini"
+        temperature: 0.1
+        system: """
+        You are an expert support ticket classifier. Analyze the ticket and classify it by:
+        1. Category: billing, technical, account, general, feature_request, bug_report, security
+        2. Urgency: low, medium, high, critical
+
+        Consider:
+        - Customer tier (enterprise gets higher urgency)
+        - Keywords indicating urgency (outage, down, broken, urgent, asap)
+        - Security-related issues are always critical
+        - Billing issues for enterprise are high
+
+        Return JSON: {category, urgency, confidence, reasoning, suggested_tags}
+        """
+        tools: [ticket_fetch, category_lookup]
+        requires: [ticket_id]
+        ensures: [category, urgency, confidence > 0.8]
+        memory:
+            type: "none"
+        timeout: 10s
+        retries:
+            max_attempts: 2
+            backoff: 1s
+    }
+
+    agent Router {
+        model: "gpt-4o"
+        temperature: 0.2
+        system: """
+        You are a support routing expert. Based on classification and context, determine:
+        1. Which team/individual should handle this
+        2. Priority level (P1-P4)
+        3. SLA deadline
+        4. Whether escalation is needed
+
+        Routing rules:
+        - Security -> Security Team (P1, 1h SLA)
+        - Critical technical -> Platform Team (P1, 2h SLA)
+        - Billing enterprise -> Billing Specialists (P2, 4h SLA)
+        - Feature requests -> Product Team (P4, 1w SLA)
+        - General -> Tier 1 Support (P3, 8h SLA)
+
+        Return JSON: {assignee, team, sla_deadline, priority, reasoning, escalation_required}
+        """
+        tools: [specialist_directory, escalation_check, sla_calculator]
+        requires: [category, urgency, customer_tier]
+        ensures: [assignee, sla_deadline, priority]
+        memory:
+            type: "conversation"
+            max_tokens: 2000
+        timeout: 15s
+    }
+
+    agent Resolver {
+        model: "gpt-4o"
+        temperature: 0.3
+        system: """
+        You are a support resolver. Use available tools to resolve the ticket.
+        You have access to:
+        - Knowledge base search
+        - Internal APIs for account actions
+        - Ticket update system
+        - Customer notification
+
+        Follow this process:
+        1. Search KB for similar issues
+        2. If found, apply solution and verify
+        3. If not, use APIs to investigate/fix
+        4. Update ticket with resolution
+        5. Notify customer
+
+        Return JSON: {status, resolution, actions_taken, customer_notified, follow_up_required, follow_up_date}
+        """
+        tools: [kb_search, api_caller, ticket_update, customer_notify, file_read]
+        requires: [ticket_id, assignee, classification]
+        ensures: [resolution, customer_notified]
+        memory:
+            type: "conversation"
+            max_tokens: 4000
+        timeout: 60s
+        retries:
+            max_attempts: 3
+            backoff: 5s
+    }
+
+    agent EscalationHandler {
+        model: "gpt-4o"
+        temperature: 0.2
+        system: """
+        You handle escalated tickets that require human intervention.
+        Create detailed escalation notes, notify on-call, and track until resolved.
+        """
+        tools: [ticket_update, customer_notify, slack_alert, pagerduty_trigger]
+        requires: [ticket_id, escalation_reason, context]
+        ensures: [escalation_created, on_call_notified]
+        timeout: 30s
+    }
+
+    // Tool Definitions
+    tool ticket_fetch {
+        type: "http"
+        schema: {
+            type: "object",
+            properties: {
+                ticket_id: { type: "string" }
+            },
+            required: ["ticket_id"]
+        }
+        description: "Fetch full ticket details from support system"
+        endpoint: "https://api.support.example.com/tickets/{{ticket_id}}"
+        method: "GET"
+        auth:
+            type: "bearer"
+            token: "{{SUPPORT_API_TOKEN}}"
+    }
+
+    tool category_lookup {
+        type: "builtin"
+        schema: {
+            type: "object",
+            properties: {
+                category: { type: "string" }
+            },
+            required: ["category"]
+        }
+        description: "Look up category metadata (SLA, team, etc.)"
+        implementation: "category_lookup"
+    }
+
+    tool specialist_directory {
+        type: "builtin"
+        schema: {
+            type: "object",
+            properties: {
+                category: { type: "string" },
+                urgency: { type: "string" },
+                required_skills: { type: "array", items: { type: "string" } }
+            },
+            required: ["category", "urgency"]
+        }
+        description: "Find available specialist for routing"
+        implementation: "specialist_directory"
+    }
+
+    tool escalation_check {
+        type: "builtin"
+        schema: {
+            type: "object",
+            properties: {
+                category: { type: "string" },
+                urgency: { type: "string" },
+                sla_breach_risk: { type: "boolean" },
+                customer_tier: { type: "string" }
+            },
+            required: ["category", "urgency"]
+        }
+        description: "Check if escalation is needed based on rules"
+        implementation: "escalation_check"
+    }
+
+    tool sla_calculator {
+        type: "builtin"
+        schema: {
+            type: "object",
+            properties: {
+                priority: { type: "string" },
+                customer_tier: { type: "string" },
+                business_hours_only: { type: "boolean" }
+            },
+            required: ["priority", "customer_tier"]
+        }
+        description: "Calculate SLA deadline based on priority and tier"
+        implementation: "sla_calculator"
+    }
+
+    tool kb_search {
+        type: "builtin"
+        schema: {
+            type: "object",
+            properties: {
+                query: { type: "string" },
+                category: { type: "string" },
+                max_results: { type: "integer", default: 5 },
+                min_score: { type: "number", default: 0.7 }
+            },
+            required: ["query"]
+        }
+        description: "Search knowledge base for solutions"
+        implementation: "kb_search"
+    }
+
+    tool api_caller {
+        type: "builtin"
+        schema: {
+            type: "object",
+            properties: {
+                service: { type: "string" },
+                action: { type: "string" },
+                parameters: { type: "object" }
+            },
+            required: ["service", "action"]
+        }
+        description: "Call internal APIs for account actions"
+        implementation: "api_caller"
+    }
+
+    tool ticket_update {
+        type: "builtin"
+        schema: {
+            type: "object",
+            properties: {
+                ticket_id: { type: "string" },
+                status: { type: "string" },
+                resolution: { type: "string" },
+                assignee: { type: "string" },
+                tags: { type: "array", items: { type: "string" } },
+                internal_notes: { type: "string" }
+            },
+            required: ["ticket_id", "status"]
+        }
+        description: "Update ticket in support system"
+        implementation: "ticket_update"
+    }
+
+    tool customer_notify {
+        type: "builtin"
+        schema: {
+            type: "object",
+            properties: {
+                customer_id: { type: "string" },
+                channel: { type: "string", enum: ["email", "sms", "push", "in_app"] },
+                template: { type: "string" },
+                data: { type: "object" }
+            },
+            required: ["customer_id", "channel", "template"]
+        }
+        description: "Send notification to customer"
+        implementation: "customer_notify"
+    }
+
+    tool slack_alert {
+        type: "http"
+        schema: {
+            type: "object",
+            properties: {
+                channel: { type: "string" },
+                message: { type: "string" },
+                severity: { type: "string", enum: ["info", "warning", "critical"] }
+            },
+            required: ["channel", "message"]
+        }
+        description: "Send alert to Slack channel"
+        endpoint: "https://slack.com/api/chat.postMessage"
+        method: "POST"
+        auth:
+            type: "bearer"
+            token: "{{SLACK_BOT_TOKEN}}"
+    }
+
+    tool pagerduty_trigger {
+        type: "http"
+        schema: {
+            type: "object",
+            properties: {
+                service_key: { type: "string" },
+                description: { type: "string" },
+                severity: { type: "string" },
+                details: { type: "object" }
+            },
+            required: ["service_key", "description"]
+        }
+        description: "Trigger PagerDuty incident"
+        endpoint: "https://events.pagerduty.com/v2/enqueue"
+        method: "POST"
+    }
+
+    // Workflow Pipeline
+    pipeline {
+        // Step 1: Fetch and classify ticket
+        step classify = Classifier(ticket_id: input.ticket_id)
+
+        // Step 2: Route to appropriate team
+        step route = Router(
+            category: classify.category,
+            urgency: classify.urgency,
+            customer_tier: input.customer_tier
+        )
+
+        // Step 3: Check if escalation needed immediately
+        branch on route.escalation_required {
+            when true -> {
+                step escalate = EscalationHandler(
+                    ticket_id: input.ticket_id,
+                    escalation_reason: route.reasoning,
+                    context: { classification: classify, routing: route }
+                )
+                step notify_customer = customer_notify(
+                    customer_id: input.customer_id,
+                    channel: "email",
+                    template: "escalation_notice",
+                    data: { ticket_id: input.ticket_id, escalation_reason: route.reasoning }
+                )
+            }
+            when false -> {
+                // Step 4: Attempt automated resolution
+                step resolve = Resolver(
+                    ticket_id: input.ticket_id,
+                    assignee: route.assignee,
+                    classification: classify
+                )
+
+                // Step 5: Verify resolution quality
+                step validate = Validator(
+                    input: resolve,
+                    criteria: {
+                        resolution_quality: "complete and accurate",
+                        customer_facing: "clear and empathetic",
+                        follow_up: "appropriate if needed"
+                    }
+                )
+
+                branch on validate.valid {
+                    when true -> step complete = NullAgent()
+                    when false -> {
+                        step retry_resolve = Resolver(
+                            ticket_id: input.ticket_id,
+                            assignee: route.assignee,
+                            classification: classify,
+                            previous_attempt: resolve,
+                            validation_feedback: validate.issues
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Verification Properties
+    verify {
+        terminates_within: 120s
+        no_deadlock: true
+        no_livelock: true
+        all_paths_reach: complete
+        confidence_threshold: 0.85
+        cost_budget: $0.50
+        latency_budget: 60s
+        pii_safe: true
+        no_exfiltration: true
+        sandbox_egress: ["api.support.example.com", "slack.com", "events.pagerduty.com"]
+        invariant "high_urgency_gets_p1" :
+            classify.urgency == "critical" implies route.priority == "p1"
+        invariant "enterprise_gets_fast_sla" :
+            input.customer_tier == "enterprise" implies route.sla_deadline <= 4h
+        invariant "security_always_escalates" :
+            classify.category == "security" implies route.escalation_required == true
+    }
+
+    // Observability
+    observe {
+        on_step_start: log("Starting {{step.name}} for ticket {{input.ticket_id}}")
+        on_step_complete: emit(metrics.duration, metrics.tokens, metrics.cost)
+        on_step_failure: alert(slack "#support-alerts", { ticket: input.ticket_id, step: step.name, error: error.message })
+        on_workflow_complete: emit(metrics.total_duration, metrics.total_cost, metrics.resolution_status)
+        on_verification_failure: alert(pagerduty, { workflow: "support-triage", violations: violations })
+    }
+}

@@ -1,0 +1,676 @@
+// Incident Response Workflow
+// Real-world example: Automated incident detection, diagnosis, remediation, and postmortem
+
+workflow "Incident Response" version "2.3.0" {
+
+    description: "End-to-end incident response automation with diagnosis, remediation, and postmortem generation"
+    author: "SRE Team"
+    tags: ["incident-response", "sre", "observability", "automation", "postmortem", "on-call"]
+
+    // Type Definitions
+    type Alert {
+        id: string
+        name: string
+        severity: AlertSeverity
+        source: string
+        timestamp: string
+        labels: Labels
+        annotations: Annotations
+        generator_url: string
+    }
+
+    type Labels {
+        service: string
+        environment: string
+        team: string
+        cluster: string?
+        namespace: string?
+    }
+
+    type Annotations {
+        summary: string
+        description: string
+        runbook_url: string?
+        dashboard_url: string?
+    }
+
+    type Incident {
+        id: string
+        alert_id: string
+        title: string
+        severity: IncidentSeverity
+        status: IncidentStatus
+        service: string
+        environment: string
+        team: string
+        created_at: string
+        updated_at: string
+        acknowledged_at: string?
+        resolved_at: string?
+        commander: string?
+        timeline: [TimelineEvent]
+        diagnosis: Diagnosis?
+        remediation: Remediation?
+        postmortem: Postmortem?
+    }
+
+    type TimelineEvent {
+        timestamp: string
+        type: EventType
+        actor: string
+        description: string
+        metadata: object?
+    }
+
+    type Diagnosis {
+        root_cause: string
+        contributing_factors: [string]
+        affected_components: [string]
+        blast_radius: BlastRadius
+        confidence: float
+        evidence: [Evidence]
+        hypotheses: [Hypothesis]
+    }
+
+    type Hypothesis {
+        description: string
+        probability: float
+        tests: [string]
+        result: HypothesisResult?
+    }
+
+    type Evidence {
+        source: string
+        type: EvidenceType
+        content: string
+        timestamp: string
+        relevance: float
+    }
+
+    type BlastRadius {
+        services: [string]
+        users_affected: int
+        revenue_impact: currency?
+        data_loss: bool
+    }
+
+    type Remediation {
+        actions: [RemediationAction]
+        status: RemediationStatus
+        started_at: string
+        completed_at: string?
+        verified: bool
+        rollback_plan: string?
+    }
+
+    type RemediationAction {
+        id: string
+        type: ActionType
+        description: string
+        command: string?
+        target: string
+        executed_at: string?
+        result: ActionResult?
+        automated: bool
+    }
+
+    type Postmortem {
+        id: string
+        incident_id: string
+        title: string
+        executive_summary: string
+        timeline: [TimelineEvent]
+        root_cause: string
+        contributing_factors: [string]
+        impact: ImpactAssessment
+        action_items: [ActionItem]
+        lessons_learned: [string]
+        published_at: string?
+        published_url: string?
+    }
+
+    type ImpactAssessment {
+        duration: duration
+        users_affected: int
+        revenue_impact: currency?
+        sla_breach: bool
+        customer_facing: bool
+    }
+
+    type ActionItem {
+        id: string
+        description: string
+        owner: string
+        due_date: string
+        priority: Priority
+        status: ActionItemStatus
+        tracking_url: string?
+    }
+
+    enum AlertSeverity { info, warning, critical, page }
+    enum IncidentSeverity { sev1, sev2, sev3, sev4 }
+    enum IncidentStatus { triggered, acknowledged, investigating, mitigated, resolved, closed }
+    enum EventType { alert, ack, diagnosis, action, update, resolution, postmortem }
+    enum HypothesisResult { confirmed, refuted, inconclusive }
+    enum EvidenceType { log, metric, trace, config, deployment, external }
+    enum BlastRadius { minimal, limited, significant, severe }
+    enum RemediationStatus { pending, in_progress, completed, failed, rolled_back }
+    enum ActionType { restart, scale, config_change, deploy, rollback, manual, script }
+    enum ActionResult { success, failed, partial }
+    enum Priority { p0, p1, p2, p3 }
+    enum ActionItemStatus { open, in_progress, done, cancelled }
+
+    // Agent Definitions
+    agent TriageAgent {
+        model: "gpt-4o-mini"
+        temperature: 0.1
+        system: """
+        You are an incident triage specialist. Analyze the alert and:
+        1. Determine if this is a real incident or noise
+        2. Assess initial severity (SEV1-SEV4)
+        3. Identify affected service and team
+        3. Check for existing incidents (deduplication)
+        4. Find relevant runbook
+        5. Decide on immediate actions
+
+        Return JSON: {is_incident, severity, service, team, runbook_url, deduplicated, immediate_actions}
+        """
+        tools: [incident_lookup, service_catalog, runbook_lookup, alert_history, correlation_check]
+        requires: [alert]
+        ensures: [is_incident, severity, service, team]
+        memory:
+            type: "none"
+        timeout: 10s
+    }
+
+    agent CommanderAgent {
+        model: "gpt-4o"
+        temperature: 0.2
+        system: """
+        You are the Incident Commander. Coordinate the response:
+        1. Acknowledge incident and assume command
+        2. Assemble response team
+        3. Communicate status to stakeholders
+        4. Drive diagnosis and remediation
+        5. Make escalation decisions
+        6. Ensure timeline documentation
+        7. Transition to postmortem
+
+        You have authority to execute remediation actions.
+        """
+        tools: [slack_channel, pagerduty_ack, team_notify, statuspage_update, incident_update, zoom_link]
+        requires: [incident]
+        ensures: [commander_assigned, team_assembled, stakeholder_notified]
+        memory:
+            type: "conversation"
+            max_tokens: 4000
+        timeout: 30s
+    }
+
+    agent DiagnosticianAgent {
+        model: "gpt-4o"
+        temperature: 0.2
+        system: """
+        You are a system diagnostician. Perform systematic diagnosis:
+        1. Gather evidence (logs, metrics, traces, recent changes)
+        2. Form hypotheses
+        3. Test hypotheses systematically
+        4. Identify root cause
+        5. Assess blast radius
+        6. Document findings
+
+        Use structured debugging: What changed? What's different? What's the same?
+        """
+        tools: [log_query, metric_query, trace_query, deployment_history, config_diff, dependency_map, hypothesis_tester]
+        requires: [incident, service_context]
+        ensures: [root_cause, confidence > 0.7, evidence]
+        memory:
+            type: "conversation"
+            max_tokens: 8000
+        timeout: 120s
+    }
+
+    agent RemediationAgent {
+        model: "gpt-4o"
+        temperature: 0.1
+        system: """
+        You execute remediation actions safely:
+        1. Plan remediation steps
+        2. Assess risk of each action
+        3. Execute with verification
+        4. Monitor for regression
+        5. Have rollback ready
+        6. Document all actions
+
+        Prefer automated, reversible actions.
+        Always verify before and after.
+        """
+        tools: [kubectl, terraform, feature_flag, deploy, rollback, script_runner, health_check, canary_analysis]
+        requires: [incident, diagnosis, approval]
+        ensures: [actions_executed, verified, rollback_plan]
+        memory:
+            type: "conversation"
+            max_tokens: 4000
+        timeout: 300s
+    }
+
+    agent PostmortemAgent {
+        model: "gpt-4o"
+        temperature: 0.3
+        system: """
+        You write blameless postmortems:
+        1. Reconstruct timeline from events
+        2. Analyze root cause and contributing factors
+        3. Assess impact quantitatively
+        4. Generate actionable action items
+        5. Extract lessons learned
+        6. Format for publication
+
+        Follow blameless culture: focus on systems, not people.
+        """
+        tools: [timeline_reconstructor, impact_calculator, action_item_generator, confluence_publish, github_issue_create]
+        requires: [incident]
+        ensures: [postmortem_complete, action_items_created]
+        memory:
+            type: "conversation"
+            max_tokens: 6000
+        timeout: 60s
+    }
+
+    // Tool Definitions
+    tool incident_lookup {
+        type: "builtin"
+        schema: { type: "object", properties: { alert_fingerprint: { type: "string" }, status: { type: "string" } }, required: ["alert_fingerprint"] }
+        description: "Check for existing incidents"
+        implementation: "incident_lookup"
+    }
+
+    tool service_catalog {
+        type: "builtin"
+        schema: { type: "object", properties: { service: { type: "string" } }, required: ["service"] }
+        description: "Look up service ownership and metadata"
+        implementation: "service_catalog"
+    }
+
+    tool runbook_lookup {
+        type: "builtin"
+        schema: { type: "object", properties: { alert_name: { type: "string" }, service: { type: "string" } }, required: ["alert_name", "service"] }
+        description: "Find relevant runbook"
+        implementation: "runbook_lookup"
+    }
+
+    tool alert_history {
+        type: "builtin"
+        schema: { type: "object", properties: { alert_name: { type: "string" }, hours: { type: "integer", default: 24 } }, required: ["alert_name"] }
+        description: "Get alert firing history"
+        implementation: "alert_history"
+    }
+
+    tool correlation_check {
+        type: "builtin"
+        schema: { type: "object", properties: { alert: { type: "object" }, window: { type: "string" } }, required: ["alert"] }
+        description: "Check for correlated alerts"
+        implementation: "correlation_check"
+    }
+
+    tool slack_channel {
+        type: "http"
+        schema: { type: "object", properties: { name: { type: "string" }, topic: { type: "string" }, members: { type: "array" } }, required: ["name"] }
+        description: "Create incident Slack channel"
+        endpoint: "https://slack.com/api/conversations.create"
+        method: "POST"
+        auth: { type: "bearer", token: "{{SLACK_BOT_TOKEN}}" }
+    }
+
+    tool pagerduty_ack {
+        type: "http"
+        schema: { type: "object", properties: { incident_id: { type: "string" }, user: { type: "string" } }, required: ["incident_id"] }
+        description: "Acknowledge PagerDuty incident"
+        endpoint: "https://api.pagerduty.com/incidents/{{incident_id}}/acknowledge"
+        method: "PUT"
+        auth: { type: "bearer", token: "{{PAGERDUTY_TOKEN}}" }
+    }
+
+    tool team_notify {
+        type: "builtin"
+        schema: { type: "object", properties: { team: { type: "string" }, message: { type: "string" }, urgency: { type: "string" } }, required: ["team", "message"] }
+        description: "Notify team via configured channels"
+        implementation: "team_notify"
+    }
+
+    tool statuspage_update {
+        type: "http"
+        schema: { type: "object", properties: { component: { type: "string" }, status: { type: "string" }, message: { type: "string" } }, required: ["component", "status"] }
+        description: "Update statuspage.io"
+        endpoint: "https://api.statuspage.io/v1/pages/{{PAGE_ID}}/incidents"
+        method: "POST"
+        auth: { type: "bearer", token: "{{STATUSPAGE_TOKEN}}" }
+    }
+
+    tool incident_update {
+        type: "builtin"
+        schema: { type: "object", properties: { incident_id: { type: "string" }, field: { type: "string" }, value: { type: "string" } }, required: ["incident_id", "field", "value"] }
+        description: "Update incident record"
+        implementation: "incident_update"
+    }
+
+    tool zoom_link {
+        type: "builtin"
+        schema: { type: "object", properties: { topic: { type: "string" } }, required: ["topic"] }
+        description: "Generate Zoom war room link"
+        implementation: "zoom_link"
+    }
+
+    tool log_query {
+        type: "http"
+        schema: { type: "object", properties: { query: { type: "string" }, start: { type: "string" }, end: { type: "string" }, service: { type: "string" } }, required: ["query", "start", "end"] }
+        description: "Query logs (Loki, Elasticsearch, etc.)"
+        endpoint: "https://logs.example.com/api/query"
+        method: "POST"
+        auth: { type: "bearer", token: "{{LOGS_TOKEN}}" }
+    }
+
+    tool metric_query {
+        type: "http"
+        schema: { type: "object", properties: { query: { type: "string" }, start: { type: "string" }, end: { type: "string" }, step: { type: "string" } }, required: ["query", "start", "end"] }
+        description: "Query metrics (Prometheus, etc.)"
+        endpoint: "https://metrics.example.com/api/v1/query_range"
+        method: "GET"
+    }
+
+    tool trace_query {
+        type: "http"
+        schema: { type: "object", properties: { trace_id: { type: "string" }, service: { type: "string" }, operation: { type: "string" } }, required: ["service"] }
+        description: "Query traces (Jaeger, Tempo, etc.)"
+        endpoint: "https://traces.example.com/api/traces"
+        method: "GET"
+    }
+
+    tool deployment_history {
+        type: "builtin"
+        schema: { type: "object", properties: { service: { type: "string" }, hours: { type: "integer", default: 48 } }, required: ["service"] }
+        description: "Get recent deployment history"
+        implementation: "deployment_history"
+    }
+
+    tool config_diff {
+        type: "builtin"
+        schema: { type: "object", properties: { service: { type: "string" }, start: { type: "string" }, end: { type: "string" } }, required: ["service", "start", "end"] }
+        description: "Get config changes in time range"
+        implementation: "config_diff"
+    }
+
+    tool dependency_map {
+        type: "builtin"
+        schema: { type: "object", properties: { service: { type: "string" }, direction: { type: "string", enum: ["upstream", "downstream", "both"] } }, required: ["service"] }
+        description: "Get service dependency map"
+        implementation: "dependency_map"
+    }
+
+    tool hypothesis_tester {
+        type: "builtin"
+        schema: { type: "object", properties: { hypothesis: { type: "string" }, test: { type: "string" }, expected: { type: "string" } }, required: ["hypothesis", "test"] }
+        description: "Execute diagnostic test"
+        implementation: "hypothesis_tester"
+    }
+
+    tool kubectl {
+        type: "builtin"
+        schema: { type: "object", properties: { command: { type: "string" }, namespace: { type: "string" }, cluster: { type: "string" } }, required: ["command"] }
+        description: "Execute kubectl command"
+        implementation: "kubectl"
+    }
+
+    tool terraform {
+        type: "builtin"
+        schema: { type: "object", properties: { action: { type: "string" }, workspace: { type: "string" }, variables: { type: "object" } }, required: ["action"] }
+        description: "Execute Terraform"
+        implementation: "terraform"
+    }
+
+    tool feature_flag {
+        type: "builtin"
+        schema: { type: "object", properties: { flag: { type: "string" }, value: { type: "boolean" }, environment: { type: "string" } }, required: ["flag", "value"] }
+        description: "Toggle feature flag"
+        implementation: "feature_flag"
+    }
+
+    tool deploy {
+        type: "builtin"
+        schema: { type: "object", properties: { service: { type: "string" }, version: { type: "string" }, strategy: { type: "string" } }, required: ["service", "version"] }
+        description: "Deploy service version"
+        implementation: "deploy"
+    }
+
+    tool rollback {
+        type: "builtin"
+        schema: { type: "object", properties: { service: { type: "string" }, previous_version: { type: "string" } }, required: ["service", "previous_version"] }
+        description: "Rollback deployment"
+        implementation: "rollback"
+    }
+
+    tool script_runner {
+        type: "builtin"
+        schema: { type: "object", properties: { script: { type: "string" }, args: { type: "array" }, timeout: { type: "integer" } }, required: ["script"] }
+        description: "Run remediation script"
+        implementation: "script_runner"
+    }
+
+    tool health_check {
+        type: "builtin"
+        schema: { type: "object", properties: { service: { type: "string" }, endpoints: { type: "array" } }, required: ["service"] }
+        description: "Verify service health"
+        implementation: "health_check"
+    }
+
+    tool canary_analysis {
+        type: "builtin"
+        schema: { type: "object", properties: { service: { type: "string" }, canary_version: { type: "string" }, baseline_version: { type: "string" }, metrics: { type: "array" } }, required: ["service", "canary_version", "baseline_version"] }
+        description: "Analyze canary deployment"
+        implementation: "canary_analysis"
+    }
+
+    tool timeline_reconstructor {
+        type: "builtin"
+        schema: { type: "object", properties: { incident: { type: "object" } }, required: ["incident"] }
+        description: "Reconstruct timeline from events"
+        implementation: "timeline_reconstructor"
+    }
+
+    tool impact_calculator {
+        type: "builtin"
+        schema: { type: "object", properties: { incident: { type: "object" }, metrics: { type: "object" } }, required: ["incident"] }
+        description: "Calculate incident impact"
+        implementation: "impact_calculator"
+    }
+
+    tool action_item_generator {
+        type: "builtin"
+        schema: { type: "object", properties: { incident: { type: "object" }, root_cause: { type: "string" } }, required: ["incident", "root_cause"] }
+        description: "Generate action items from incident"
+        implementation: "action_item_generator"
+    }
+
+    tool confluence_publish {
+        type: "http"
+        schema: { type: "object", properties: { space: { type: "string" }, title: { type: "string" }, content: { type: "string" } }, required: ["space", "title", "content"] }
+        description: "Publish to Confluence"
+        endpoint: "https://confluence.example.com/rest/api/content"
+        method: "POST"
+        auth: { type: "bearer", token: "{{CONFLUENCE_TOKEN}}" }
+    }
+
+    tool github_issue_create {
+        type: "http"
+        schema: { type: "object", properties: { repo: { type: "string" }, title: { type: "string" }, body: { type: "string" }, labels: { type: "array" } }, required: ["repo", "title", "body"] }
+        description: "Create GitHub issue for action item"
+        endpoint: "https://api.github.com/repos/{{repo}}/issues"
+        method: "POST"
+        auth: { type: "bearer", token: "{{GITHUB_TOKEN}}" }
+    }
+
+    // Workflow Pipeline
+    pipeline {
+        // Step 1: Triage the alert
+        step triage = TriageAgent(alert: input.alert)
+
+        // Step 2: If not an incident, close
+        branch on triage.is_incident {
+            when false -> {
+                step close = IncidentCloser(alert_id: input.alert.id, reason: "False positive / noise")
+            }
+            when true -> {
+                // Step 3: Create incident and assign commander
+                step create_incident = IncidentCreator(
+                    alert: input.alert,
+                    triage: triage
+                )
+
+                step commander = CommanderAgent(incident: create_incident)
+
+                // Step 4: Parallel diagnosis and initial mitigation
+                parallel {
+                    step diagnose = DiagnosticianAgent(
+                        incident: create_incident,
+                        service_context: triage
+                    )
+
+                    step initial_mitigation = InitialMitigation(
+                        incident: create_incident,
+                        runbook: triage.runbook_url
+                    )
+                }
+
+                // Step 5: Remediation based on diagnosis
+                step remediate = RemediationAgent(
+                    incident: create_incident,
+                    diagnosis: diagnose,
+                    approval: commander
+                )
+
+                // Step 6: Verify resolution
+                step verify = VerificationAgent(
+                    incident: create_incident,
+                    remediation: remediate
+                )
+
+                // Step 7: Resolve incident
+                step resolve = IncidentResolver(
+                    incident: create_incident,
+                    verification: verify
+                )
+
+                // Step 8: Generate postmortem (async, non-blocking)
+                step postmortem = PostmortemAgent(incident: resolve)
+            }
+        }
+    }
+
+    // Additional agents for pipeline steps
+    agent IncidentCloser {
+        model: "gpt-4o-mini"
+        temperature: 0.0
+        system: "Close alert as non-incident with reason"
+        tools: [alert_close]
+        requires: [alert_id, reason]
+        ensures: [closed]
+        timeout: 5s
+    }
+
+    agent IncidentCreator {
+        model: "gpt-4o-mini"
+        temperature: 0.0
+        system: "Create incident record from alert and triage"
+        tools: [incident_create]
+        requires: [alert, triage]
+        ensures: [incident_id]
+        timeout: 5s
+    }
+
+    agent InitialMitigation {
+        model: "gpt-4o"
+        temperature: 0.2
+        system: "Execute immediate mitigation from runbook"
+        tools: [runbook_executor, health_check]
+        requires: [incident, runbook]
+        ensures: [mitigation_attempted]
+        timeout: 60s
+    }
+
+    agent VerificationAgent {
+        model: "gpt-4o"
+        temperature: 0.1
+        system: "Verify remediation resolved the incident"
+        tools: [health_check, metric_query, log_query, canary_analysis]
+        requires: [incident, remediation]
+        ensures: [verified, no_regression]
+        timeout: 60s
+    }
+
+    agent IncidentResolver {
+        model: "gpt-4o-mini"
+        temperature: 0.0
+        system: "Mark incident as resolved"
+        tools: [incident_resolve, statuspage_update]
+        requires: [incident, verification]
+        ensures: [resolved]
+        timeout: 10s
+    }
+
+    tool alert_close {
+        type: "builtin"
+        schema: { type: "object", properties: { alert_id: { type: "string" }, reason: { type: "string" } }, required: ["alert_id", "reason"] }
+        description: "Close alert"
+        implementation: "alert_close"
+    }
+
+    tool incident_create {
+        type: "builtin"
+        schema: { type: "object", properties: { alert: { type: "object" }, triage: { type: "object" } }, required: ["alert", "triage"] }
+        description: "Create incident"
+        implementation: "incident_create"
+    }
+
+    tool runbook_executor {
+        type: "builtin"
+        schema: { type: "object", properties: { runbook_url: { type: "string" }, incident: { type: "object" } }, required: ["runbook_url", "incident"] }
+        description: "Execute runbook steps"
+        implementation: "runbook_executor"
+    }
+
+    tool incident_resolve {
+        type: "builtin"
+        schema: { type: "object", properties: { incident_id: { type: "string" }, resolution: { type: "string" } }, required: ["incident_id", "resolution"] }
+        description: "Resolve incident"
+        implementation: "incident_resolve"
+    }
+
+    // Verification
+    verify {
+        terminates_within: 1800s // 30 min max
+        no_deadlock: true
+        all_paths_reach: resolve
+        confidence_threshold: 0.7
+        cost_budget: $2.00
+        latency_budget: 600s // 10 min to resolution
+        pii_safe: true
+        no_exfiltration: true
+        sandbox_egress: ["slack.com", "api.pagerduty.com", "api.statuspage.io", "logs.example.com", "metrics.example.com", "traces.example.com", "confluence.example.com", "api.github.com"]
+        invariant "sev1_gets_commander_immediately" :
+            triage.severity == "sev1" implies commander exists
+        invariant "diagnosis_before_remediation" :
+            remediate exists implies diagnose.root_cause exists
+        invariant "verification_before_resolve" :
+            resolve exists implies verify.verified == true
+        invariant "postmortem_for_sev1_sev2" :
+            incident.severity in ["sev1", "sev2"] implies postmortem.exists == true
+    }
+
+    // Observability
+    observe {
+        on_step_start: log("Incident {{step.name}} for {{input.alert.labels.service}} ({{triage.severity}})")
+        on_step_complete: emit(metrics.duration, step: step.name)
+        on_workflow_complete: emit(metrics.total_duration, metrics.mttr, metrics.resolved)
+        on_verification_failure: alert(slack "#sre-alerts", { incident: incident.id, violations: violations })
+    }
+}

@@ -1,0 +1,201 @@
+// Nexus Standard Library - Built-in Agents
+// These agents are available by default in all Nexus workflows
+
+// ============================================================================
+// Classifier Agent
+// ============================================================================
+
+agent Classifier {
+    model: "gpt-4o-mini"
+    temperature: 0.1
+    system: """
+    You are a precise classifier. Analyze the input and classify it according to the provided categories.
+    Return ONLY a JSON object with: category, confidence (0-1), and reasoning.
+    """
+    tools: []
+    requires: [input]
+    ensures: [category, confidence, reasoning]
+    memory:
+        type: "none"
+    timeout: 10s
+    retries:
+        max_attempts: 2
+        backoff: 1s
+}
+
+// ============================================================================
+// Router Agent
+// ============================================================================
+
+agent Router {
+    model: "gpt-4o"
+    temperature: 0.2
+    system: """
+    You are a workflow router. Based on the classification and context, determine the next step.
+    Return ONLY a JSON object with: next_step, assignee, priority, and reasoning.
+    """
+    tools: [specialist_directory]
+    requires: [category, urgency, context]
+    ensures: [next_step, assignee, priority, reasoning]
+    memory:
+        type: "conversation"
+        max_tokens: 2000
+    timeout: 15s
+}
+
+// ============================================================================
+// Extractor Agent
+// ============================================================================
+
+agent Extractor {
+    model: "gpt-4o-mini"
+    temperature: 0.0
+    system: """
+    You are an information extractor. Extract structured data from unstructured text.
+    Return ONLY a JSON object with the extracted fields.
+    """
+    tools: [regex_extract, json_parse]
+    requires: [text, schema]
+    ensures: [extracted_data, confidence]
+    memory:
+        type: "none"
+    timeout: 10s
+}
+
+// ============================================================================
+// Summarizer Agent
+// ============================================================================
+
+agent Summarizer {
+    model: "gpt-4o-mini"
+    temperature: 0.3
+    system: """
+    You are a concise summarizer. Create a clear, accurate summary of the input.
+    Focus on key points, decisions, and action items.
+    """
+    tools: []
+    requires: [text, max_length]
+    ensures: [summary, key_points, action_items]
+    memory:
+        type: "summary"
+        max_tokens: 1000
+    timeout: 15s
+}
+
+// ============================================================================
+// Validator Agent
+// ============================================================================
+
+agent Validator {
+    model: "gpt-4o"
+    temperature: 0.1
+    system: """
+    You are a validator. Check the input against the provided criteria.
+    Return ONLY a JSON object with: valid (boolean), issues (array), and score (0-1).
+    """
+    tools: [json_parse, regex_extract]
+    requires: [input, criteria]
+    ensures: [valid, issues, score]
+    memory:
+        type: "none"
+    timeout: 20s
+}
+
+// ============================================================================
+// Code Generator Agent
+// ============================================================================
+
+agent CodeGenerator {
+    model: "gpt-4o"
+    temperature: 0.2
+    system: """
+    You are a code generator. Generate clean, correct, well-documented code.
+    Follow the specified language, framework, and style guidelines.
+    """
+    tools: [file_write, file_read]
+    requires: [specification, language, framework]
+    ensures: [code, tests, documentation]
+    memory:
+        type: "conversation"
+        max_tokens: 8000
+    timeout: 60s
+}
+
+// ============================================================================
+// Planner Agent
+// ============================================================================
+
+agent Planner {
+    model: "gpt-4o"
+    temperature: 0.3
+    system: """
+    You are a task planner. Break down complex goals into executable steps.
+    Return a JSON array of steps with: description, agent, dependencies, estimated_duration.
+    """
+    tools: []
+    requires: [goal, context, constraints]
+    ensures: [plan, steps, total_estimated_duration]
+    memory:
+        type: "conversation"
+        max_tokens: 4000
+    timeout: 30s
+}
+
+// ============================================================================
+// Critic Agent
+// ============================================================================
+
+agent Critic {
+    model: "gpt-4o"
+    temperature: 0.2
+    system: """
+    You are a constructive critic. Review the work and provide specific, actionable feedback.
+    Focus on correctness, completeness, clarity, and potential issues.
+    """
+    tools: []
+    requires: [work, criteria, context]
+    ensures: [feedback, score, suggestions]
+    memory:
+        type: "none"
+    timeout: 20s
+}
+
+// ============================================================================
+// Synthesizer Agent
+// ============================================================================
+
+agent Synthesizer {
+    model: "gpt-4o"
+    temperature: 0.3
+    system: """
+    You are a synthesizer. Combine multiple inputs into a coherent output.
+    Resolve conflicts, fill gaps, and create a unified result.
+    """
+    tools: []
+    requires: [inputs, strategy, format]
+    ensures: [synthesis, conflicts_resolved, gaps_filled]
+    memory:
+        type: "conversation"
+        max_tokens: 4000
+    timeout: 30s
+}
+
+// ============================================================================
+// Researcher Agent
+// ============================================================================
+
+agent Researcher {
+    model: "gpt-4o"
+    temperature: 0.4
+    system: """
+    You are a researcher. Gather, analyze, and synthesize information on the topic.
+    Use tools to search, verify, and cite sources.
+    """
+    tools: [http_request, json_parse, regex_extract]
+    requires: [topic, questions, sources]
+    ensures: [findings, sources, confidence]
+    memory:
+        type: "vector"
+        max_tokens: 8000
+    timeout: 120s
+}
